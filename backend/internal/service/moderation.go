@@ -35,6 +35,9 @@ func (s *Service) Cases(ctx context.Context, p domain.Parameters) (domain.Result
 	return domain.OK(arr), nil
 }
 func (s *Service) ResolveCase(ctx context.Context, p domain.Parameters, in ResolveCaseInput) (domain.Result, error) {
+	if p.Actor.Role != "moderator" && p.Actor.Role != "admin" {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "FORBIDDEN", "Утверждать спорные переводы может модератор или администратор")
+	}
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка транзакции")
@@ -106,6 +109,7 @@ func (s *Service) FragmentCandidates(ctx context.Context, p domain.Parameters) (
 				"id":          id,
 				"translation": tr,
 				"votes":       votes,
+				"canonicalId": row.CanonicalID,
 			})
 		}
 
@@ -115,6 +119,9 @@ func (s *Service) FragmentCandidates(ctx context.Context, p domain.Parameters) (
 }
 
 func (s *Service) AddCandidate(ctx context.Context, p domain.Parameters, in AddCandidateInput) (domain.Result, error) {
+	if p.Actor.Role != "moderator" && p.Actor.Role != "admin" {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "FORBIDDEN", "Добавлять варианты может модератор или администратор")
+	}
 	if in.LanguagePair == "" {
 		in.LanguagePair = "ba-ru"
 	}

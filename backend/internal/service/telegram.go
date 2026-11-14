@@ -63,3 +63,16 @@ func (s *Service) ValidPair(ctx context.Context, pair string) bool { return s.va
 func (s *Service) Daily(ctx context.Context, id, pair string) (Task, error) {
 	return s.getDaily(ctx, id, pair)
 }
+
+// BotDialogue persists interaction context across application restarts.
+func (s *Service) BotDialogue(ctx context.Context, tg int64) (BotSessionRecord, error) {
+	r, err := s.store.BotSession(ctx, tg)
+	if errors.Is(err, ErrNotFound) {
+		return BotSessionRecord{State: "idle", Context: []byte(`{}`)}, nil
+	}
+	return r, err
+}
+func (s *Service) SaveBotDialogue(ctx context.Context, tg int64, state string, task *string, data []byte) error {
+	_, err := s.store.SaveBotDialogue(ctx, tg, state, task, data)
+	return err
+}

@@ -88,6 +88,10 @@ func (s *Service) DailyTask(ctx context.Context, p domain.Parameters) (domain.Re
 		}
 		return domain.Result{}, domain.Failure(domain.Internal, "TASK_ERROR", "Не удалось получить задание")
 	}
+	options, err := s.store.ExerciseOptions(ctx, t.ID)
+	if err != nil {
+		return domain.Result{}, domain.Failure(domain.Internal, "TASK_OPTIONS_ERROR", "Не удалось получить варианты")
+	}
 	return domain.OK(domain.Object{
 		"taskId":               t.ID,
 		"fragmentId":           t.FragmentID,
@@ -96,6 +100,7 @@ func (s *Service) DailyTask(ctx context.Context, p domain.Parameters) (domain.Re
 		"suggestedTranslation": t.Translation,
 		"languagePair":         t.Pair,
 		"status":               t.Status,
+		"options":              options,
 		"taskType":             "translation_review",
 		"reward":               domain.Object{"baseXp": t.BaseXP},
 	}), nil
@@ -126,7 +131,7 @@ func (s *Service) History(ctx context.Context, p domain.Parameters) (domain.Resu
 }
 
 type AnswerInput struct {
-	AnswerType     string `json:"answerType" binding:"required,oneof=confirmation correction"`
+	AnswerType     string `json:"answerType" binding:"required,oneof=confirmation correction choice"`
 	Translation    string `json:"translation" binding:"required,min=1,max=2000"`
 	IdempotencyKey string `json:"idempotencyKey" binding:"required,uuid"`
 }
@@ -204,7 +209,10 @@ func (s *Service) Answer(ctx context.Context, userID, taskID string, in AnswerIn
 		}
 		return nil, domain.Failure(domain.Conflict, "TASK_ALREADY_COMPLETED", "Задание уже выполнено")
 	}
-	if in.AnswerType != "confirmation" && in.AnswerType != "correction" {
+	if status != "pending" {
+		return nil, domain.Failure(domain.Conflict, "TASK_CHANGED", "Задание изменилось. Получите следующий перевод.")
+	}
+	if in.AnswerType != "confirmation" && in.AnswerType != "correction" && in.AnswerType != "choice" {
 		return nil, domain.Failure(domain.Invalid, "INVALID_ANSWER", "Неизвестный тип ответа")
 	}
 	if len(in.Translation) > 8000 || len([]rune(in.Translation)) > 2000 {
@@ -219,6 +227,10 @@ func (s *Service) Answer(ctx context.Context, userID, taskID string, in AnswerIn
 			return nil, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось заблокировать фрагмент")
 		}
 	}
+	expected, err := tx.ExpectedTranslation(ctx, taskID)
+	if err != nil || expected == "" {
+		return nil, domain.Failure(domain.Conflict, "UNAPPROVED_TASK", "Перевод ещё не утверждён. Получите новое задание.")
+	}
 	translation := strings.TrimSpace(in.Translation)
 	if translation == "" {
 		return nil, domain.Failure(domain.Invalid, "EMPTY_TRANSLATION", "Пустой перевод")
@@ -226,7 +238,22 @@ func (s *Service) Answer(ctx context.Context, userID, taskID string, in AnswerIn
 	if in.AnswerType == "confirmation" && translation != suggested {
 		return nil, domain.Failure(domain.Invalid, "INVALID_CONFIRMATION", "При подтверждении текст должен совпадать с предложенным")
 	}
-	if in.AnswerType == "correction" {
+	if in.AnswerType == "choice" {
+		options, err := tx.ExerciseOptions(ctx, taskID)
+		if err != nil {
+			return nil, domain.Failure(domain.Internal, "TASK_OPTIONS_ERROR", "Не удалось получить варианты")
+		}
+		valid := false
+		for _, option := range options {
+			if translation == option {
+				valid = true
+			}
+		}
+		if !valid {
+			return nil, domain.Failure(domain.Invalid, "INVALID_CHOICE", "Выберите один из вариантов задания")
+		}
+	}
+	if in.AnswerType == "correction" || in.AnswerType == "choice" {
 		var recordUpsertCorrection UpsertCorrectionRecord
 		recordUpsertCorrection, err = tx.UpsertCorrection(ctx, fragmentID, pair, translation)
 		candidateID = recordUpsertCorrection.CandidateID
@@ -243,30 +270,40 @@ func (s *Service) Answer(ctx context.Context, userID, taskID string, in AnswerIn
 	if err != nil {
 		return nil, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка обновления задания")
 	}
-	_, err = tx.RecordTaskReward(ctx, userID, taskID)
+	correct, err := tx.GradeExercise(ctx, taskID, fragmentID, pair, translation, expected)
 	if err != nil {
-		return nil, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка начисления XP")
+		return nil, domain.Failure(domain.Internal, "GRADE_ERROR", "Не удалось проверить ответ")
 	}
-	var xp, streak int
-	var recordAdvanceUserProgress AdvanceUserProgressRecord
-	recordAdvanceUserProgress, err = tx.AdvanceUserProgress(ctx, userID)
-	xp, streak = recordAdvanceUserProgress.XP, recordAdvanceUserProgress.Streak
-
+	baseXP := 0
+	if correct {
+		baseXP = 10
+		if _, err = tx.RecordTaskReward(ctx, userID, taskID); err != nil {
+			return nil, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка начисления XP")
+		}
+	}
+	progress, err := tx.AdvanceUserProgress(ctx, userID, baseXP)
 	if err != nil {
 		return nil, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка прогресса")
 	}
-	if err = s.reconcileTranslation(ctx, tx, fragmentID, pair); err != nil {
-		return nil, domain.Failure(domain.Internal, "CONSENSUS_ERROR", "Не удалось согласовать перевод")
+	xp, streak := progress.XP, progress.Streak
+	if err = tx.LearnVocabulary(ctx, userID, fragmentID, pair, expected); err != nil {
+		return nil, domain.Failure(domain.Internal, "VOCABULARY_ERROR", "Не удалось сохранить словарь")
 	}
-	bonusXP, unlockedQuests, err := s.awardDailyQuestBonuses(ctx, tx, userID)
-	if err != nil {
-		return nil, domain.Failure(domain.Internal, "QUEST_ERROR", "Не удалось обновить ежедневные цели")
+	bonusXP := 0
+	unlockedQuests := []string{}
+	if correct {
+		bonusXP, unlockedQuests, err = s.awardDailyQuestBonuses(ctx, tx, userID)
+		if err != nil {
+			return nil, domain.Failure(domain.Internal, "QUEST_ERROR", "Не удалось обновить ежедневные цели")
+		}
 	}
+
 	xp += bonusXP
 	out := domain.Object{
-		"status":         "accepted",
-		"xpEarned":       10 + bonusXP,
-		"baseXp":         10,
+		"status":  "accepted",
+		"correct": correct, "correctTranslation": expected,
+		"xpEarned":       baseXP + bonusXP,
+		"baseXp":         baseXP,
 		"questBonusXp":   bonusXP,
 		"unlockedQuests": unlockedQuests,
 		"totalXp":        xp,
@@ -294,7 +331,12 @@ func (s *Service) TaskDetail(ctx context.Context, p domain.Parameters) (domain.R
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.NotFound, "NOT_FOUND", "Задание не найдено")
 	}
+	options, err := s.store.ExerciseOptions(ctx, taskID)
+	if err != nil {
+		return domain.Result{}, err
+	}
 	return domain.OK(domain.Object{
+		"options":              options,
 		"taskId":               taskID,
 		"fragmentId":           fragmentID,
 		"sourceText":           text,

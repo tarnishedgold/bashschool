@@ -22,7 +22,7 @@ func (q *Queries) CreateTextFragment(ctx context.Context, id string, text string
 VALUES($1,$2,$3,$4,$5,$6,'draft')`, id, text, source, chapter, start, end)
 }
 
-func (q *Queries) ListContentDrafts(ctx context.Context, pair string) ([]service.ListContentDraftsRecord, error) {
+func (q *Queries) ListContentDrafts(ctx context.Context, pair string, search string) ([]service.ListContentDraftsRecord, error) {
 	rows, err := q.db.Query(ctx, `SELECT f.id,
        f.text_ba,
        m.title,
@@ -32,32 +32,18 @@ func (q *Queries) ListContentDrafts(ctx context.Context, pair string) ([]service
      WHERE ca.fragment_id = f.id
          AND ca.lang_pair = $1),f.review_status,
                                 f.source_lang,
-                                COALESCE(
-                                             (SELECT ca.translation
-                                              FROM candidates ca
-                                              WHERE ca.fragment_id = f.id
-                                                  AND ca.lang_pair = $1
-                                                  AND ca.is_seed
-                                                  AND ca.is_correct = TRUE
-                                              LIMIT 1),ai.reference_translation),
-                                COALESCE(
-                                             (SELECT ca.translation
-                                              FROM candidates ca
-                                              WHERE ca.fragment_id = f.id
-                                                  AND ca.lang_pair = $1
-                                                  AND ca.is_seed
-                                                  AND ca.is_correct = FALSE
-                                              LIMIT 1),ai.wrong_translation),
-                                ai.error_explanation
+                                ai.first_translation,ai.second_translation
 FROM fragments f
 JOIN materials m ON m.id = f.material_id
 LEFT JOIN fragment_ai_suggestions ai ON ai.fragment_id = f.id
 AND ai.lang_pair = $1
 WHERE f.review_status = 'draft'
+ AND ($2='' OR strpos(normalize_translation(f.text_ba||' '||m.title||' '||COALESCE(ai.first_translation,'')||' '||COALESCE(ai.second_translation,'')),normalize_translation($2))>0)
+ AND EXISTS(SELECT 1 FROM language_pairs lp WHERE lp.code=$1 AND lp.active AND lp.source_lang=f.source_lang)
 ORDER BY f.created_at DESC
 LIMIT 150`,
 
-		pair)
+		pair, search)
 	if err != nil {
 		return nil, persistenceError(err)
 	}
@@ -65,7 +51,7 @@ LIMIT 150`,
 	records := []service.ListContentDraftsRecord{}
 	for rows.Next() {
 		var record service.ListContentDraftsRecord
-		if err = rows.Scan(&record.ID, &record.Text, &record.Title, &record.Chapter, &record.Candidates, &record.Status, &record.SourceLang, &record.Correct, &record.Incorrect, &record.ErrorExplanation); err != nil {
+		if err = rows.Scan(&record.ID, &record.Text, &record.Title, &record.Chapter, &record.Candidates, &record.Status, &record.SourceLang, &record.First, &record.Second); err != nil {
 			return nil, persistenceError(err)
 		}
 		records = append(records, record)
@@ -99,15 +85,15 @@ WHERE id = $1
 
 func (q *Queries) SaveGeneratedCandidate(ctx context.Context, id string, pair string, candidate string) (service.Command, error) {
 	return q.exec(ctx, `INSERT INTO candidates(fragment_id, lang_pair, TRANSLATION, is_seed)
-VALUES($1,$2,$3,TRUE) ON CONFLICT DO NOTHING`, id, pair, candidate)
+VALUES($1,$2,$3,TRUE) ON CONFLICT(fragment_id,lang_pair,translation) DO UPDATE SET is_seed=TRUE,is_correct=NULL`, id, pair, candidate)
 }
 
 func (q *Queries) SaveAISuggestion(ctx context.Context, id string, pair string, correct string, incorrect string, value string, errorExplanation string) (service.Command, error) {
-	return q.exec(ctx, `INSERT INTO fragment_ai_suggestions(fragment_id, lang_pair, reference_translation, wrong_translation, model_name, error_explanation)
+	return q.exec(ctx, `INSERT INTO fragment_ai_suggestions(fragment_id, lang_pair, first_translation, second_translation, model_name, error_explanation)
 VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(fragment_id, lang_pair) DO
 UPDATE
-SET reference_translation = EXCLUDED.reference_translation,
-    wrong_translation = EXCLUDED.wrong_translation,
+SET first_translation = EXCLUDED.first_translation,
+    second_translation = EXCLUDED.second_translation,
     error_explanation = EXCLUDED.error_explanation,
     model_name = EXCLUDED.model_name,
     created_at = now()`, id, pair, correct, incorrect, value, errorExplanation)
@@ -134,19 +120,17 @@ AND lp.active
 WHERE c.fragment_id = $1
     AND c.lang_pair = $2
     AND c.is_seed
-    AND c.is_correct IS NOT NULL
-HAVING bool_or(c.is_correct)
-AND bool_or(NOT c.is_correct)`, id, languagePair).Scan(&record.Count)
+    AND c.is_correct IS DISTINCT FROM FALSE`, id, languagePair).Scan(&record.Count)
 	return record, persistenceError(err)
 }
 
 func (q *Queries) PublishReviewedFragment(ctx context.Context, id string, id1 string) (service.Command, error) {
-	return q.exec(ctx, `UPDATE fragments
-SET review_status = 'published',
-    review_author = $2,
-    reviewed_at = now()
-WHERE id = $1
-    AND review_status = 'draft'`, id, id1)
+	return q.exec(ctx, `WITH published AS (
+ UPDATE fragments SET review_status='published',review_author=$2,reviewed_at=now()
+ WHERE id=$1 AND review_status='draft' RETURNING id
+) INSERT INTO moderation_cases(fragment_id,lang_pair)
+SELECT DISTINCT p.id,c.lang_pair FROM published p JOIN candidates c ON c.fragment_id=p.id
+ON CONFLICT(fragment_id,lang_pair) DO UPDATE SET status='open',resolved_at=NULL`, id, id1)
 }
 
 func (q *Queries) RejectDraft(ctx context.Context, id string, id1 string) (service.Command, error) {

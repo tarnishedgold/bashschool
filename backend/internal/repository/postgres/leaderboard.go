@@ -11,7 +11,7 @@ import (
 // Unknown answers are excluded from the errors metric rather than called correct.
 const qualityAnswersSQL = `WITH quality AS (
  SELECT a.*,t.fragment_id,t.lang_pair,f.text_ba,
- COALESCE(root.is_correct,ca.is_correct,
+ COALESCE(a.is_correct,root.is_correct,ca.is_correct,
  CASE WHEN tr.status='confirmed' THEN normalize_translation(COALESCE(root.translation,ca.translation))=normalize_translation(tr.translation) END) AS correct
  FROM answers a JOIN tasks t ON t.id=a.task_id JOIN fragments f ON f.id=t.fragment_id
  JOIN candidates ca ON ca.id=a.candidate_id LEFT JOIN candidates root ON root.id=ca.canonical_id

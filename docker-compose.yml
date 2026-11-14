@@ -5,8 +5,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-bashkir}
       POSTGRES_USER: ${POSTGRES_USER:-bashkir}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bashkir}
-    ports:
-      - "127.0.0.1:5432:5432"
+    #ports:
+    # - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -16,18 +16,19 @@ services:
   api:
     build:
       context: .
-      dockerfile: backend/Dockerfile
+      dockerfile: Dockerfile
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-bashkir}:${POSTGRES_PASSWORD:-bashkir}@db:5432/${POSTGRES_DB:-bashkir}?sslmode=disable
-      GIN_MODE: release
       JWT_SECRET: ${JWT_SECRET:?Copy .env.example to .env and set JWT_SECRET}
-      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      WEB_ORIGIN: http://localhost:5173
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       AI_API_KEY: ${AI_API_KEY:-}
-      AI_API_URL: ${AI_API_URL:-https://api.openai.com/v1/chat/completions}
-      AI_MODEL: ${AI_MODEL:-gpt-4.1-mini}
+      AI_API_URL: ${AI_API_URL:-https://generativelanguage.googleapis.com/v1beta/openai/chat/completions}
+      AI_AUDIO_API_URL: ${AI_AUDIO_API_URL:-https://generativelanguage.googleapis.com}
+      AI_AUDIO_MODEL: ${AI_AUDIO_MODEL:-gemini-3.1-flash-lite}
+      AI_MODEL: ${AI_MODEL:-gemini-3.1-flash-lite}
     ports:
       - "8080:8080"
     depends_on:
@@ -37,7 +38,7 @@ services:
     build:
       context: frontend
       args:
-        VITE_API_URL: /api/v1
+        VITE_API_URL: http://localhost:8080/api/v1
     ports:
       - "5173:80"
     depends_on:

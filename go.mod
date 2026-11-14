@@ -1,4 +1,4 @@
-module bashkir-school/backend
+module bashkir-school
 
 go 1.23
 

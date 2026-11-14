@@ -1932,3 +1932,37 @@ textarea::placeholder {
   background: #fef2f2;
   line-height: 1.5;
 }
+
+.word-list {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.answer-options { display: grid; gap: 12px; margin: 20px 0; }
+.answer-option { justify-content: flex-start; text-align: left; white-space: normal; min-height: 64px; }
+.option-letter { border: 1px solid currentColor; border-radius: 8px; padding: 3px 8px; flex-shrink: 0; }
+
+.answer-option.answer-correct,
+.answer-option.answer-correct:disabled { color: #155b38; background: #dcf7e5; border-color: #2c9d58; opacity: 1; }
+.answer-option.answer-incorrect,
+.answer-option.answer-incorrect:disabled { color: #9f2020; background: #ffe4e4; border-color: #d94444; opacity: 1; }
+.answer-feedback { margin-top: 20px; padding: 20px; border-radius: 16px; text-align: left; }
+.feedback-correct { background: #effaf2; color: #155b38; }
+.feedback-incorrect { background: #fff1f1; color: #9f2020; }
+.answer-feedback h3 { margin-bottom: 10px; }
+.answer-feedback p { margin-bottom: 16px; }
+.vocabulary-entry { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+@media(max-width:600px) { .vocabulary-entry { align-items:flex-start; flex-direction:column; } }
+.btn.answer-correct:disabled { background: #dcf7e5; color: #155b38; border-color: #2c9d58; opacity: 1; }
+.btn.answer-incorrect:disabled { background: #ffe4e4; color: #9f2020; border-color: #d94444; opacity: 1; }
+.literature-draft { display: block; }
+.draft-proposals { margin: 16px 0; }
+.draft-actions { flex-wrap: wrap; align-items: center; margin-top: 16px; }
+.draft-actions .btn { align-self: center; }
+.drafts-panel { margin-top: 24px; }
+.drafts-scroll { max-height: min(70vh,720px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 4px 10px 4px 0; margin-top: 18px; }
+.drafts-scroll .literature-draft { margin-bottom: 16px; }
+.library-search { margin: 12px 0 22px; }
+.synonym-panel { margin: 14px 0; padding: 16px; border: 1px solid #dce9e2; border-radius: 12px; }
+.synonym-group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0; }
+.synonym-group strong { font-size: 15px; }

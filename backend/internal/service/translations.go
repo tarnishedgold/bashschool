@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Service) Translations(ctx context.Context, p domain.Parameters) (domain.Result, error) {
-	rows1, err := s.store.ListConfirmedTranslations(ctx, p.Filter("langPair", ""))
+	rows1, err := s.store.ListConfirmedTranslations(ctx, p.Filter("langPair", ""), p.Filter("q", ""))
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка переводов")
 	}
@@ -39,6 +39,7 @@ func (s *Service) Translations(ctx context.Context, p domain.Parameters) (domain
 				"status":      status,
 				"source":      domain.Object{"title": title, "chapter": chapter},
 				"updatedAt":   updated,
+				"synonyms":    row.Synonyms,
 			})
 		}
 

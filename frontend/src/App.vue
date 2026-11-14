@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
+import SynonymManager from "./components/SynonymManager.vue";
+import TranslationExercise from "./components/TranslationExercise.vue";
 import AudioClip from "./components/AudioClip.vue";
 import AudioImport from "./components/AudioImport.vue";
 import {
@@ -11,7 +13,6 @@ import {
   ShieldCheck,
   ArrowRight,
   Check,
-  PenLine,
   Sparkles,
   LogOut,
   UserRound,
@@ -58,12 +59,74 @@ type Tab =
   | "library"
   | "schools"
   | "profile"
-  | "moderation";
+  | "moderation"
+  | "community"
+  | "vocabulary";
+const community = ref<{id:string;text:string;candidates:{id:string;translation:string;votes:number}[]}[]>([]);
+const proposals = ref<Record<string,string>>({});
+type VocabularyEntry={id:string;sourceText:string;translation:string;languagePair:string};
+type ReviewResult={correct:boolean;correctTranslation:string;xpEarned:number};
+type ReviewCard={sessionId:string;fragmentId:string;sourceText:string;options:string[]};
+const vocabulary = ref<VocabularyEntry[]>([]);
+const vocabularySearch = ref("");
+const activeReview = ref<ReviewCard|null>(null);
+const reviewResult = ref<ReviewResult|null>(null);
+const reviewSelection = ref("");
+const taskSelection = ref("");
+const filteredVocabulary = computed(() => vocabulary.value.filter(v =>
+ (v.sourceText + " " + v.translation).toLowerCase().includes(vocabularySearch.value.toLowerCase())));
+const exerciseQuests = computed(() => dailyQuests.value.filter(q=>q.category === "exercises"));
+const translationQuests = computed(() => dailyQuests.value.filter(q=>q.category === "translations"));
+const managedClass = ref("");
+async function loadCommunity() {
+ community.value = await api(`/community/translations?langPair=${encodeURIComponent(chosenPair.value)}`);
+}
+async function voteTranslation(id:string,translation:string) {
+ if(!translation.trim()) return;
+ await safe(async()=>{
+  await api(`/community/fragments/${id}/votes`,"POST",{translation,languagePair:chosenPair.value});
+  await Promise.all([loadCommunity(),loadDailyQuests(),loadProfile()]);
+  achievements.value=await api("/gamification/achievements");
+  proposals.value[id]="";
+  notice("Голос сохранён. После согласования перевод станет учебным заданием.");
+ });
+}
+async function loadVocabulary() {
+ vocabulary.value=await api(`/vocabulary?langPair=${encodeURIComponent(chosenPair.value)}`);
+ activeReview.value=null;reviewResult.value=null;reviewSelection.value="";
+}
+async function startReview(id?:string) {
+ const entry=id ? filteredVocabulary.value.find(v=>v.id===id) : filteredVocabulary.value[0];
+ if(!entry)return;
+ activeReview.value=await api(`/vocabulary/${entry.id}/practice?langPair=${encodeURIComponent(chosenPair.value)}`);
+ reviewResult.value=null;reviewSelection.value="";
+}
+async function nextReview() {
+ if(!activeReview.value)return;
+ const index=filteredVocabulary.value.findIndex(v=>v.id===activeReview.value?.fragmentId);
+ const next=filteredVocabulary.value[index+1];
+ if(next)await startReview(next.id);else{activeReview.value=null;reviewResult.value=null;}
+}
+async function repeatVocabulary(translation:string) {
+ if(!activeReview.value||reviewResult.value)return;
+ await safe(async()=>{
+  reviewSelection.value=translation;
+  reviewResult.value=await api(`/vocabulary/${activeReview.value!.fragmentId}/review`,"POST",{sessionId:activeReview.value!.sessionId,translation,languagePair:chosenPair.value});
+  await loadProfile();
+  achievements.value=await api("/gamification/achievements");
+ });
+}
+async function manageClass(id:string) {
+ classStats.value=null;
+ managedClass.value=id;
+ classStudents.value=await api(`/classes/${id}/students`);
+}
 const tab = ref<Tab>("home");
 const token = ref(localStorage.getItem("bashkir_token") || "");
 const user = ref<User | null>(null);
 const progress = ref<Progress | null>(null);
 const task = ref<Task | null>(null);
+const taskMessage = ref("");
 const dailyQuests = ref<DailyQuest[]>([]);
 const lastAnswer = ref<AnswerResult | null>(null);
 const achievements = ref<Achievement[]>([]);
@@ -89,6 +152,20 @@ type LanguagePair = {
 
 const materials = ref<Material[]>([]);
 const translations = ref<Translation[]>([]);
+const librarySearch=ref("");
+const draftsSearch=ref("");
+let librarySearchTimer:ReturnType<typeof setTimeout>|undefined;
+let draftSearchTimer:ReturnType<typeof setTimeout>|undefined;
+async function loadLibrary(){
+ if(!user.value)return;
+ const query=librarySearch.value;
+ const items=await api<Translation[]>(`/translations?q=${encodeURIComponent(query)}`);
+ if(query===librarySearch.value)translations.value=items;
+}
+function searchLibrary(){clearTimeout(librarySearchTimer);librarySearchTimer=setTimeout(()=>safe(loadLibrary),250);}
+function searchDrafts(){clearTimeout(draftSearchTimer);draftSearchTimer=setTimeout(()=>safe(loadLiteratureDrafts),250);}
+async function synonymsChanged(){await loadLibrary();if(isStaff.value)cases.value=await api("/moderation/cases");}
+
 const cases = ref<Case[]>([]);
 const classes = ref<{ id: string; name: string; school: string }[]>([]);
 const classStats = ref<Record<string, unknown> | null>(null);
@@ -102,9 +179,6 @@ const classStudents = ref<
 >([]);
 const authMode = ref<"login" | "register">("register");
 const form = ref({ email: "", password: "", displayName: "" });
-const correction = ref("");
-const correcting = ref(false);
-const completedNow = ref(false);
 const toast = ref("");
 const loading = ref(false);
 const authError = ref("");
@@ -114,8 +188,6 @@ const boardPeriod = ref("weekly");
 const boardMetric = ref("xp");
 const studentRegistration = ref({ email: "", password: "", displayName: "" });
 const schoolName = ref("");
-const aliasCandidate = ref("");
-const aliasCanonical = ref("");
 const newClassName = ref("");
 const selectedSchool = ref("");
 const profileSchool = ref("");
@@ -137,8 +209,31 @@ const createdFragmentSource = ref("ba");
 const seedTranslation = ref("");
 const newRoleUserId = ref("");
 const newRole = ref("teacher");
+const teacherToAssign = ref("");
+const teacherSchool = ref("");
+const assignedSchoolName = computed(()=>schools.value.find(s=>s.id===user.value?.schoolId)?.name || "Школа пока не назначена");
+async function assignTeacherSchool() {
+ if(!teacherToAssign.value || !teacherSchool.value)return;
+ await safe(async()=>{
+  await api(`/admin/teachers/${teacherToAssign.value}/school`,"PUT",{schoolId:teacherSchool.value});
+  notice("Школа преподавателя назначена");
+  if(teacherToAssign.value===user.value?.id) await loadProfile();
+ });
+}
 const resolveCandidate = ref("");
+const moderatorTranslation=ref("");
+async function proposeModeratorTranslation(){
+ const item=cases.value.find(c=>c.id===selectedCase.value);
+ if(!item||!moderatorTranslation.value.trim())return;
+ await safe(async()=>{
+  const created=await api<{id:string}>(`/fragments/${item.fragmentId}/candidates`,"POST",{translation:moderatorTranslation.value.trim(),languagePair:item.langPair});
+  await loadCandidates(item.id);resolveCandidate.value=created.id;moderatorTranslation.value="";
+ });
+}
 const selectedCase = ref("");
+const selectedReviewCase=computed(()=>cases.value.find(c=>c.id===selectedCase.value));
+async function refreshCaseSynonyms(){const id=selectedCase.value;cases.value=await api("/moderation/cases");if(cases.value.find(c=>c.id===id)?.status!=="open"){selectedCase.value="";candidates.value=[];return;}await loadCandidates(id);}
+
 const candidates = ref<{ id: string; translation: string; votes: number }[]>(
   [],
 );
@@ -151,9 +246,8 @@ type LiteratureDraft = {
   candidates: number;
   status: string;
   sourceLang: string;
-  correct?: string | null;
-  incorrect?: string | null;
-  errorExplanation?: string | null;
+  first?: string | null;
+  second?: string | null;
 };
 const literatureDrafts = ref<LiteratureDraft[]>([]);
 const literatureFile = ref<File | null>(null);
@@ -163,16 +257,16 @@ const literatureRightsConfirmed = ref(false);
 const literatureMeta = ref({
   title: "",
   author: "",
-  license: "public-domain",
   copyrightNote: "",
   sourceLang: "ba",
 });
 const literaturePair = ref("ba-ru");
 const literatureBusy = ref("");
+const literatureResultsPair = ref("");
 const literatureAIResults = ref<
   Record<
     string,
-    { correct: string; incorrect: string; errorExplanation: string }
+    { first: string; second: string }
   >
 >({});
 function onLiteratureFile(event: Event) {
@@ -180,15 +274,22 @@ function onLiteratureFile(event: Event) {
 }
 async function loadLiteratureDrafts() {
   if (user.value?.role === "admin") {
-    literatureDrafts.value = await api<LiteratureDraft[]>(
-      `/admin/literature/drafts?langPair=${encodeURIComponent(literaturePair.value)}`,
+    const pair = literaturePair.value;
+    const query=draftsSearch.value;
+    const drafts = await api<LiteratureDraft[]>(
+      `/admin/literature/drafts?langPair=${encodeURIComponent(pair)}&q=${encodeURIComponent(query)}`,
     );
+    if (pair !== literaturePair.value || query!==draftsSearch.value) return;
+    if (literatureResultsPair.value !== pair) {
+      literatureAIResults.value = {};
+      literatureResultsPair.value = pair;
+    }
+    literatureDrafts.value = drafts;
     for (const draft of literatureDrafts.value) {
       if (!literatureAIResults.value[draft.id])
         literatureAIResults.value[draft.id] = {
-          correct: draft.correct || "",
-          incorrect: draft.incorrect || "",
-          errorExplanation: draft.errorExplanation || "",
+          first: draft.first || "",
+          second: draft.second || "",
         };
     }
   }
@@ -215,7 +316,6 @@ async function uploadLiterature() {
     literatureMeta.value = {
       title: "",
       author: "",
-      license: "public-domain",
       copyrightNote: "",
       sourceLang: "ba",
     };
@@ -223,16 +323,15 @@ async function uploadLiterature() {
     literatureFile.value = null;
     literatureRightsConfirmed.value = false;
     await loadLiteratureDrafts();
-    notice(`Произведение загружено: ${data.fragmentsCreated} черновиков`);
+    notice(`Исходный текст загружен: ${data.fragmentsCreated} черновиков`);
   });
 }
 async function generateLiterature(id: string) {
   literatureBusy.value = id;
   try {
     const result = await api<{
-      correct: string;
-      incorrect: string;
-      errorExplanation: string;
+      first: string;
+      second: string;
     }>(
       `/admin/literature/fragments/${id}/generate?langPair=${encodeURIComponent(literaturePair.value)}`,
       "POST",
@@ -240,7 +339,7 @@ async function generateLiterature(id: string) {
     );
     literatureAIResults.value[id] = result;
     await loadLiteratureDrafts();
-    notice("ИИ предложил переводы. Проверьте их до публикации.");
+    notice("Два потенциальных перевода готовы.");
   } catch (e) {
     notice(e instanceof Error ? e.message : "Ошибка ИИ");
   } finally {
@@ -260,14 +359,14 @@ async function saveLiteratureTranslations(id: string) {
   });
 }
 async function registerClassStudent() {
-  if (!selectedCase.value) return;
+  if (!managedClass.value) return;
   await safe(async () => {
-    await api(`/classes/${selectedCase.value}/register-student`, "POST", {
+    await api(`/classes/${managedClass.value}/register-student`, "POST", {
       ...studentRegistration.value,
       languagePair: chosenPair.value,
     });
     studentRegistration.value = { email: "", password: "", displayName: "" };
-    await showClass(selectedCase.value);
+    await manageClass(managedClass.value);
     notice("Ученик зарегистрирован");
   });
 }
@@ -279,22 +378,12 @@ async function createSchool() {
     notice("Школа создана");
   });
 }
-async function mergeSynonyms() {
-  const item = cases.value.find((x) => x.id === selectedCase.value);
-  if (!item) return;
-  await safe(async () => {
-    await api(`/fragments/${item.fragmentId}/equivalences`, "POST", {
-      candidateId: aliasCandidate.value,
-      canonicalId: aliasCanonical.value,
-    });
-    await loadCandidates(item.id);
-    cases.value = await api("/moderation/cases");
-    notice("Синонимы объединены, голоса пересчитаны");
-  });
-}
 async function moderateLiterature(id: string, action: "publish" | "reject") {
   literatureBusy.value = id;
   try {
+    if(action === "publish") {
+      await api(`/admin/literature/fragments/${id}/translations`,"PUT",{languagePair:literaturePair.value,...literatureAIResults.value[id]});
+    }
     await api(
       `/admin/literature/fragments/${id}/${action}`,
       "POST",
@@ -320,11 +409,13 @@ const nav = computed(
       { id: "home", title: "Главная", icon: Home },
       { id: "learn", title: "Задания", icon: BookOpen },
       { id: "leaderboard", title: "Рейтинг", icon: Trophy },
-      { id: "library", title: "Переводы", icon: Library },
+      { id: "community", title: "Мастерская переводов", icon: Users },
+      { id: "library", title: "Библиотека переводов", icon: Library },
+      { id: "vocabulary", title: "Мой словарь", icon: BookHeart },
       { id: "schools", title: "Школы", icon: School },
       { id: "profile", title: "Профиль", icon: UserRound },
       ...(isStaff.value
-        ? [{ id: "moderation", title: "Модерация", icon: ShieldCheck }]
+        ? [{ id: "moderation", title: "Панель управления", icon: ShieldCheck }]
         : []),
     ] as { id: Tab; title: string; icon: typeof Home }[],
 );
@@ -335,11 +426,13 @@ function notice(text: string) {
   }, 4400);
 }
 function logout() {
+ clearTimeout(librarySearchTimer);clearTimeout(draftSearchTimer);librarySearch.value="";draftsSearch.value="";
   localStorage.removeItem("bashkir_token");
   token.value = "";
   user.value = null;
   task.value = null;
   dailyQuests.value = [];
+  vocabulary.value = []; community.value = []; activeReview.value = null; reviewResult.value = null; managedClass.value = "";
   tab.value = "home";
   notice("Вы вышли из аккаунта");
 }
@@ -465,10 +558,12 @@ async function navigate(t: Tab) {
       await loadTask();
     });
   if (t === "home") await safe(loadDailyQuests);
+  if (t === "community") await safe(async()=>{await Promise.all([loadCommunity(),loadDailyQuests()]);});
+  if (t === "vocabulary") await safe(loadVocabulary);
   if (t === "leaderboard") await safe(loadLeaders);
   if (t === "library")
     await safe(async () => {
-      translations.value = await api("/translations");
+      await loadLibrary();
     });
   if (t === "moderation")
     await safe(async () => {
@@ -478,38 +573,25 @@ async function navigate(t: Tab) {
 }
 async function loadTask() {
   lastAnswer.value = null;
-  task.value = await api<Task>(
-    `/tasks/daily?langPair=${encodeURIComponent(chosenPair.value)}`,
-  );
-  completedNow.value = task.value.status === "completed";
-  correction.value = "";
-  correcting.value = false;
+  taskSelection.value="";
+  task.value = null;
+  taskMessage.value = "";
+  try {
+    task.value = await api<Task>(`/tasks/daily?langPair=${encodeURIComponent(chosenPair.value)}`);
+  } catch (error) {
+    taskMessage.value = error instanceof Error ? error.message : "Не удалось загрузить задание";
+  }
 }
-async function submitAnswer(kind: "confirmation" | "correction") {
-  if (!task.value) return;
-  await safe(async () => {
-    const translation =
-      kind === "confirmation"
-        ? task.value!.suggestedTranslation
-        : correction.value.trim();
-    if (!translation) {
-      notice("Введите перевод");
-      return;
-    }
-    lastAnswer.value = await api<AnswerResult>(
-      `/tasks/${task.value!.taskId}/answers`,
-      "POST",
-      { answerType: kind, translation, idempotencyKey: uuid() },
-    );
-    completedNow.value = true;
-    await Promise.all([loadProfile(), loadDailyQuests()]);
-    achievements.value = await api("/gamification/achievements");
-    notice(
-      lastAnswer.value.questBonusXp > 0
-        ? `Цель выполнена! +${lastAnswer.value.xpEarned} XP`
-        : "Перевод сохранён! +10 XP",
-    );
-  });
+
+async function submitChoice(translation:string) {
+ await safe(async()=>{
+  if(!task.value||lastAnswer.value)return;
+  taskSelection.value=translation;
+  lastAnswer.value=await api<AnswerResult>(`/tasks/${task.value.taskId}/answers`,"POST",{answerType:"choice",translation,idempotencyKey:uuid()});
+  await Promise.all([loadProfile(),loadDailyQuests()]);
+  achievements.value=await api("/gamification/achievements");
+  notice(lastAnswer.value.correct ? "Правильно!" : "Неправильно. Посмотрите верный перевод.");
+ });
 }
 async function loadLeaders() {
   const res = await api<{ entries: LeaderboardEntry[] }>(
@@ -533,10 +615,10 @@ async function exportData(format: "csv" | "json") {
   });
 }
 async function createClass() {
-  if (!selectedSchool.value || !newClassName.value) return;
+  if (!(user.value?.role === "admin" ? selectedSchool.value : user.value?.schoolId) || !newClassName.value) return;
   await safe(async () => {
     await api("/classes", "POST", {
-      schoolId: selectedSchool.value,
+      schoolId: user.value?.role === "admin" ? selectedSchool.value : undefined,
       name: newClassName.value,
     });
     classes.value = await api("/classes");
@@ -546,18 +628,18 @@ async function createClass() {
 }
 async function showClass(id: string) {
   await safe(async () => {
+    managedClass.value="";
     classStats.value = await api(`/classes/${id}/statistics`);
     classStudents.value = await api(`/classes/${id}/students`);
-    selectedCase.value = id;
   });
 }
 async function addStudent() {
-  if (!selectedCase.value || !studentToAdd.value) return;
+  if (!managedClass.value || !studentToAdd.value) return;
   await safe(async () => {
-    await api(`/classes/${selectedCase.value}/students`, "POST", {
+    await api(`/classes/${managedClass.value}/students`, "POST", {
       studentId: studentToAdd.value,
     });
-    await showClass(selectedCase.value);
+    await manageClass(managedClass.value);
     studentToAdd.value = "";
     notice("Ученик добавлен");
   });
@@ -584,10 +666,10 @@ async function createFragment() {
     );
     createdFragmentId.value = data.id;
     createdFragmentSource.value = newFragment.value.sourceLang;
-    seedPair.value =
-      languagePairs.value.find(
-        (p) => p.sourceLang === createdFragmentSource.value,
-      )?.code || "";
+    const availablePairs = languagePairs.value.filter(p => p.sourceLang === createdFragmentSource.value);
+    seedPair.value = availablePairs.find(p => p.code === chosenPair.value)?.code
+      || availablePairs.find(p => p.code === "ba-ru")?.code
+      || availablePairs[0]?.code || "";
     newFragment.value = {
       materialId: "",
       textBa: "",
@@ -607,7 +689,7 @@ async function createSeedTranslation() {
     seedTranslation.value = "";
     await loadLiteratureDrafts();
     notice(
-      "Вариант сохранён. В черновиках укажите правильный и ошибочный переводы и опубликуйте фрагмент.",
+      "Вариант сохранён. В черновиках укажите потенциальные переводы и опубликуйте фрагмент.",
     );
   });
 }
@@ -639,7 +721,7 @@ async function resolve() {
       candidateId: resolveCandidate.value,
     });
     cases.value = await api("/moderation/cases");
-    translations.value = await api("/translations");
+    await loadLibrary();
     candidates.value = [];
     selectedCase.value = "";
     notice("Перевод утверждён");
@@ -859,7 +941,7 @@ onMounted(async () => {
           ><strong>{{ nav.find((n) => n.id === tab)?.title }}</strong>
         </div>
         <div class="topbar-right">
-          <span class="language-pill">🇧🇦 Башкирский → Русский</span
+          <span class="language-pill">Башкирский → Русский</span
           ><span class="stat-chip flame"
             ><Flame :size="18" /> {{ progress?.streak || 0 }}</span
           ><span class="stat-chip xp"
@@ -876,7 +958,7 @@ onMounted(async () => {
               <div class="eyebrow">ХӘЙЕРЛЕ КӨН! · ДОБРОГО ДНЯ!</div>
               <h1>
                 С возвращением, {{ user?.displayName }}
-                <span class="wave">👋</span>
+                <span class="wave"></span>
               </h1>
               <p>
                 Каждое выполненное задание помогает сохранить башкирский язык.
@@ -894,8 +976,8 @@ onMounted(async () => {
                 >
                 <h2>Одно слово сегодня.<br />Тысяча завтра.</h2>
                 <p>
-                  Проверьте перевод, заработайте очки и помогите создать
-                  открытую базу башкирского языка.
+                  Проверьте перевод, заработайте очки и пополните
+                  личный словарь башкирского языка.
                 </p>
                 <button class="btn btn-white" @click="navigate('learn')">
                   Начать занятие <ArrowRight :size="18" />
@@ -920,12 +1002,12 @@ onMounted(async () => {
               <div class="progress-track">
                 <span
                   :style="{
-                    width: ((progress?.xpInLevel || 0) / 200) * 100 + '%',
+                    width: ((progress?.xpInLevel || 0) / (progress?.xpForNextLevel || 200)) * 100 + '%',
                   }"
                 ></span>
               </div>
               <div class="progress-caption">
-                <span>{{ progress?.xpInLevel || 0 }} / 200 XP</span
+                <span>{{ progress?.xpInLevel || 0 }} / {{ progress?.xpForNextLevel || 200 }} XP</span
                 ><span>Следующий уровень</span>
               </div>
               <div class="level-footer">
@@ -959,18 +1041,18 @@ onMounted(async () => {
           </div>
           <section class="card section-card home-quests">
             <div class="section-head">
-              <h3>🎯 Ежедневные цели</h3>
+              <h3>Цели обучения</h3>
               <button class="text-link" @click="navigate('learn')">
-                К переводам <ArrowRight :size="15" />
+                К заданиям <ArrowRight :size="15" />
               </button>
             </div>
             <div class="home-quest-list">
               <div
-                v-for="q in dailyQuests"
+                v-for="q in exerciseQuests"
                 :key="q.code"
                 class="home-quest-row"
               >
-                <span>{{ q.rewarded ? "✅" : "🎯" }}</span>
+                <Check v-if="q.rewarded" :size="18" /><BookOpen v-else :size="18" />
                 <div>
                   <strong>{{ q.title }}</strong>
                   <div class="quest-meter">
@@ -1015,12 +1097,12 @@ onMounted(async () => {
             </section>
             <section class="card section-card story-card">
               <div class="section-head">
-                <h3>Зачем это важно?</h3>
+                <h3>Почему это важно?</h3>
                 <BookHeart :size="21" class="green-text" />
               </div>
               <div class="story-quote">«Тел бар икән — халыҡ бар»</div>
               <p>
-                Пока вы изучаете язык, каждый подтверждённый перевод становится
+                В мастерской каждый согласованный перевод становится
                 частью общей базы, которая поможет будущим поколениям сохранить
                 и понять башкирскую речь.
               </p>
@@ -1051,12 +1133,12 @@ onMounted(async () => {
               >
             </div>
             <p class="subtext">
-              Для каждого направления задания и голоса учитываются отдельно.
+              Для каждого направления учебный прогресс учитывается отдельно.
             </p>
           </section>
           <div class="page-heading">
             <div class="eyebrow">КАЖДЫЙ ДЕНЬ — НОВЫЕ ЦЕЛИ</div>
-            <h1>Задания дня <span class="heading-emoji">🎯</span></h1>
+            <h1>Задания дня</h1>
             <p>
               Выполняйте переводы, закрывайте ежедневные цели и получайте
               бонусные XP!
@@ -1064,19 +1146,13 @@ onMounted(async () => {
           </div>
           <section class="quest-grid" aria-label="Ежедневные цели">
             <article
-              v-for="q in dailyQuests"
+              v-for="q in exerciseQuests"
               :key="q.code"
               class="quest-card card"
               :class="{ 'quest-done': q.rewarded }"
             >
               <div class="quest-card-top">
-                <span class="quest-symbol">{{
-                  q.code === "one_correction"
-                    ? "✍️"
-                    : q.code === "five_translations"
-                      ? "🏆"
-                      : "📚"
-                }}</span
+                <span class="quest-symbol"><BookOpen :size="22" /></span
                 ><span class="quest-reward"
                   ><Star :size="15" /> +{{ q.rewardXp }} XP</span
                 >
@@ -1101,92 +1177,26 @@ onMounted(async () => {
               <div class="lesson-top">
                 <span class="pill pill-green"
                   ><BookOpen :size="15" /> Перевод</span
-                ><span class="lesson-reward"><Star :size="17" /> +10 XP</span>
+                ><span class="lesson-reward"><Star :size="17" /> За верный ответ +10 XP</span>
               </div>
-              <div v-if="!completedNow">
-                <div class="lesson-prompt">
-                  Прочитайте предложение на исходном языке
-                </div>
-                <div class="bashkir-text">{{ task.sourceText }}</div>
-                <div class="translation-label">ПРЕДЛОЖЕННЫЙ ПЕРЕВОД</div>
-                <div class="suggested-box">
-                  <span class="translation-mark">Аа</span
-                  >{{ task.suggestedTranslation }}
-                </div>
-                <div class="lesson-question">Этот перевод правильный?</div>
-                <template v-if="!correcting"
-                  ><div class="lesson-actions">
-                    <button
-                      class="btn btn-primary"
-                      :disabled="loading"
-                      @click="submitAnswer('confirmation')"
-                    >
-                      <Check :size="19" /> Да, подтвердить</button
-                    ><button class="btn btn-outline" @click="correcting = true">
-                      <PenLine :size="19" /> Исправить
-                    </button>
-                  </div></template
-                ><template v-else
-                  ><label class="form-label">Напишите ваш вариант</label
-                  ><textarea
-                    v-model="correction"
-                    rows="3"
-                    placeholder="Введите правильный перевод..."
-                    maxlength="2000"
-                  ></textarea>
-                  <div class="lesson-actions">
-                    <button
-                      class="btn btn-primary"
-                      :disabled="loading || !correction.trim()"
-                      @click="submitAnswer('correction')"
-                    >
-                      <Send :size="18" /> Отправить исправление</button
-                    ><button class="btn btn-ghost" @click="correcting = false">
-                      Назад
-                    </button>
-                  </div></template
-                >
-              </div>
-              <div v-else class="completed-state">
-                <div class="completed-badge"><Check :size="42" /></div>
-                <h2>Афарин! Отлично!</h2>
-                <p>
-                  Ваш ответ сохранён. Благодаря вам база башкирских переводов
-                  становится лучше.
-                </p>
-                <div class="earned">
-                  <Star :size="22" /> +{{ lastAnswer?.xpEarned || 10 }} XP
-                </div>
-                <div v-if="lastAnswer?.questBonusXp" class="quest-celebrate">
-                  🎉 Выполнена ежедневная цель! Бонус: +{{
-                    lastAnswer.questBonusXp
-                  }}
-                  XP
-                </div>
-                <div class="note">
-                  Новые переводы подтверждаются после согласования ответов
-                  нескольких участников.
-                </div>
-                <button class="btn btn-primary" @click="safe(loadTask)">
-                  Следующий перевод <ArrowRight :size="18" />
-                </button>
-              </div>
+              <TranslationExercise :source-text="task.sourceText" :options="task.options" :selected="taskSelection" :result="lastAnswer" :busy="loading" @choose="submitChoice" @next="safe(loadTask)" />
+
             </div>
             <div v-else class="card empty-state">
               <BookOpen :size="40" />
-              <h3>Загружаем упражнение</h3>
+              <h3>{{ taskMessage ? "Нет доступного задания" : "Загружаем упражнение" }}</h3>
+              <p v-if="taskMessage">{{ taskMessage }} В задания попадают только утверждённые переводы.</p>
+              <button v-if="taskMessage" class="btn btn-outline" @click="navigate('community')">Открыть мастерскую переводов</button>
               <button class="btn btn-primary" @click="safe(loadTask)">
                 Обновить
               </button>
             </div>
             <div class="lesson-side">
               <div class="tip-card">
-                <div class="tip-icon">💡</div>
+                <div class="tip-icon"><BookOpen :size="24" /></div>
                 <h3>Как это работает?</h3>
                 <p>
-                  Подтвердите перевод, если он верный, или напишите свой
-                  вариант. Ваш ответ поможет собрать качественную базу
-                  переводов.
+                  Выберите верный перевод из двух вариантов. Ответ проверяется по утверждённому переводу. Пройденные слова и фразы сохраняются в словаре.
                 </p>
               </div>
               <div class="mini-card">
@@ -1199,10 +1209,36 @@ onMounted(async () => {
             </div>
           </div></template
         >
+        <template v-else-if="tab === 'community'">
+          <div class="page-heading"><h1>Мастерская переводов</h1><p>Выберите перевод спорного слова или предложения либо предложите свой. После утверждения сообществом или модератором перевод станет доступен для обучения.</p></div>
+          <label class="form-label">Языковая пара<select v-model="chosenPair" @change="safe(loadCommunity)"><option v-for="pair in languagePairs" :key="pair.code" :value="pair.code">{{ pair.name }}</option></select></label>
+          <section class="quest-grid" aria-label="Цели переводов"><article v-for="q in translationQuests" :key="q.code" class="quest-card card"><h3>{{ q.title }}</h3><p>{{ q.description }}</p><strong>{{ q.progress }}/{{ q.goal }} · +{{ q.rewardXp }} XP</strong><span v-if="q.rewarded"> · Получено</span></article></section>
+          <p v-if="!community.length" class="card section-card">Все доступные переводы рассмотрены. Загляните позже.</p>
+          <article v-for="item in community" :key="item.id" class="card section-card">
+            <h2>{{ item.text }}</h2>
+            <div class="stack-form"><button v-for="candidate in item.candidates" :key="candidate.id" class="btn btn-outline" :disabled="loading" @click="voteTranslation(item.id,candidate.translation)">{{ candidate.translation }}</button></div>
+            <form class="stack-form" @submit.prevent="voteTranslation(item.id,proposals[item.id] || '')"><label class="form-label">Свой перевод<textarea v-model="proposals[item.id]" maxlength="2000" required></textarea></label><button class="btn btn-primary" :disabled="loading">Предложить и проголосовать</button></form>
+          </article>
+        </template>
+        <template v-else-if="tab === 'vocabulary'">
+          <div class="page-heading"><h1>Мой словарь</h1></div>
+          <div class="form-row"><select v-model="chosenPair" @change="safe(loadVocabulary)"><option v-for="pair in languagePairs" :key="pair.code" :value="pair.code">{{ pair.name }}</option></select><input v-model="vocabularySearch" placeholder="Найти слово или фразу"/><button v-if="!activeReview && filteredVocabulary.length" class="btn btn-primary" @click="safe(()=>startReview())">Повторить слова</button></div>
+          <template v-if="activeReview">
+            <div class="card lesson-card"><TranslationExercise :source-text="activeReview.sourceText" :options="activeReview.options" :selected="reviewSelection" :result="reviewResult" :busy="loading" @choose="repeatVocabulary" @next="safe(nextReview)" /></div>
+            <button class="btn btn-ghost" @click="activeReview=null;reviewResult=null">К словарю</button>
+          </template>
+          <template v-else>
+            <p v-if="!filteredVocabulary.length" class="card section-card">Словарь пуст или ничего не найдено. Выполните учебное задание, чтобы добавить слова и фразы.</p>
+            <article v-for="entry in filteredVocabulary" :key="entry.id" class="card section-card vocabulary-entry">
+              <div><h2>{{ entry.sourceText }}</h2><p>{{ entry.translation }}</p></div>
+
+            </article>
+          </template>
+        </template>
         <template v-else-if="tab === 'leaderboard'"
           ><div class="page-heading">
             <div class="eyebrow">СОРЕВНУЙТЕСЬ И ВДОХНОВЛЯЙТЕСЬ</div>
-            <h1>Таблица лидеров 🏆</h1>
+            <h1>Таблица лидеров </h1>
             <p v-if="boardMetric === 'vocabulary'">
               Число уникальных слов в фрагментах с правильным ответом по
               проверенному переводу.
@@ -1254,15 +1290,7 @@ onMounted(async () => {
                 :class="{ 'self-row': entry.entityId === user?.id }"
               >
                 <div class="rank" :class="{ 'top-rank': entry.rank < 4 }">
-                  {{
-                    entry.rank === 1
-                      ? "🥇"
-                      : entry.rank === 2
-                        ? "🥈"
-                        : entry.rank === 3
-                          ? "🥉"
-                          : entry.rank
-                  }}
+                  {{ entry.rank }}
                 </div>
                 <div class="leader-avatar">
                   {{ entry.displayName.charAt(0) }}
@@ -1293,8 +1321,8 @@ onMounted(async () => {
         <template v-else-if="tab === 'library'"
           ><div class="page-heading">
             <div class="eyebrow">ОБЩЕЕ НАСЛЕДИЕ</div>
-            <h1>Библиотека переводов 📚</h1>
-            <p>Подтверждённые переводы, собранные участниками платформы.</p>
+            <h1>Библиотека переводов </h1>
+            <p>Общая база эталонных переводов для заданий и других учебных систем. Её можно просматривать и выгружать в JSON или CSV.</p>
           </div>
           <div class="section-head">
             <h3>
@@ -1315,6 +1343,7 @@ onMounted(async () => {
               </button>
             </div>
           </div>
+          <label class="form-label library-search">Поиск слов<input v-model="librarySearch" type="search" placeholder="Слово на башкирском, перевод или синоним" @input="searchLibrary" /></label>
           <div v-if="translations.length" class="translation-grid">
             <div
               v-for="item in translations"
@@ -1329,19 +1358,20 @@ onMounted(async () => {
               <strong>{{ item.textBa }}</strong>
               <div class="translation-divider"></div>
               <p>{{ item.translation }}</p>
+              <p v-if="item.synonyms?.length" class="subtext">Синонимы: {{ item.synonyms.join(' · ') }}</p>
+              <SynonymManager v-if="isStaff" :fragment-id="item.fragmentId" :language-pair="item.langPair" @changed="synonymsChanged" />
               <div class="translation-card-footer">
-                <Users :size="15" /> {{ item.confirmed }} подтверждений
+                <Users :size="15" /> {{ item.confirmed > 0 ? `${item.confirmed} подтверждений` : "Учебный набор" }}
               </div>
             </div>
           </div>
           <div v-else class="card empty-state">
             <Library :size="47" />
-            <h3>Первые переводы ещё впереди</h3>
+            <h3>{{ librarySearch ? "Ничего не найдено" : "Первые переводы ещё впереди" }}</h3>
             <p>
-              Перевод появится здесь, когда минимум 5 разных участников
-              достигнут согласия.
+              Перевод появится здесь после согласования сообществом или утверждения модератором.
             </p>
-            <button class="btn btn-primary" @click="navigate('learn')">
+            <button class="btn btn-primary" @click="navigate('community')">
               Помочь с переводами
             </button>
           </div>
@@ -1364,7 +1394,7 @@ onMounted(async () => {
         <template v-else-if="tab === 'schools'"
           ><div class="page-heading">
             <div class="eyebrow">УЧИМСЯ ВМЕСТЕ</div>
-            <h1>Школы и классы 🏫</h1>
+            <h1>Школы и классы </h1>
             <p>
               Объединяем учеников и преподавателей вокруг башкирского языка.
             </p>
@@ -1395,7 +1425,8 @@ onMounted(async () => {
           <section v-if="isTeacher" class="card section-card">
             <h3>Управление классами</h3>
             <div class="form-row">
-              <select v-model="selectedSchool">
+              <span v-if="user?.role === 'teacher'">{{ assignedSchoolName }}</span>
+              <select v-else v-model="selectedSchool">
                 <option value="">Выберите школу</option>
                 <option v-for="s in schools" :value="s.id" :key="s.id">
                   {{ s.name }}
@@ -1403,7 +1434,7 @@ onMounted(async () => {
               ><input
                 v-model="newClassName"
                 placeholder="Название класса"
-              /><button class="btn btn-primary" @click="createClass">
+              /><button class="btn btn-primary" :disabled="user?.role === 'teacher' && !user?.schoolId" @click="createClass">
                 <Plus :size="17" /> Создать
               </button>
             </div>
@@ -1412,6 +1443,7 @@ onMounted(async () => {
                 <strong>{{ cl.name }}</strong
                 ><span>{{ cl.school }}</span>
               </div>
+              <button class="btn btn-small btn-primary" @click="safe(() => manageClass(cl.id))">Ученики</button>
               <button
                 class="btn btn-small btn-outline"
                 @click="showClass(cl.id)"
@@ -1419,9 +1451,16 @@ onMounted(async () => {
                 Отчёт
               </button>
             </div>
-            <div v-if="classStats" class="class-details">
-              <h4>Статистика класса</h4>
-              <form class="stack-form" @submit.prevent="registerClassStudent">
+            <div v-if="managedClass" class="class-details">
+              <h4>Ученики класса {{ classes.find(c=>c.id===managedClass)?.name }}</h4>
+              <div class="form-row">
+                <input
+                  v-model="studentToAdd"
+                  placeholder="UUID ученика"
+                /><button class="btn btn-small btn-primary" @click="addStudent">
+                  Добавить
+                </button>
+              </div>              <form class="stack-form" @submit.prevent="registerClassStudent">
                 <h4>Зарегистрировать ученика</h4>
                 <input
                   v-model="studentRegistration.displayName"
@@ -1445,6 +1484,11 @@ onMounted(async () => {
                   Создать аккаунт в классе
                 </button>
               </form>
+              <div v-for="student in classStudents" :key="student.userId" class="class-row"><span>{{ student.displayName }}</span><code>{{ student.userId }}</code></div>
+            </div>
+            <div v-if="classStats" class="class-details">
+              <h4>Статистика класса</h4>
+
               <p>
                 Учеников: {{ classStats.studentsCount }} · Активных:
                 {{ classStats.activeStudents }} · Выполненных заданий:
@@ -1454,14 +1498,7 @@ onMounted(async () => {
                 <span>{{ s.displayName }}</span
                 ><strong>{{ s.totalXp }} XP</strong>
               </div>
-              <div class="form-row">
-                <input
-                  v-model="studentToAdd"
-                  placeholder="UUID ученика"
-                /><button class="btn btn-small btn-primary" @click="addStudent">
-                  Добавить
-                </button>
-              </div>
+
             </div>
           </section>
           <div v-else class="card info-box">
@@ -1475,7 +1512,7 @@ onMounted(async () => {
         <template v-else-if="tab === 'profile'"
           ><div class="page-heading">
             <div class="eyebrow">ЛИЧНЫЙ КАБИНЕТ</div>
-            <h1>Мой профиль 👤</h1>
+            <h1>Мой профиль </h1>
             <p>Всё о вашем языковом путешествии.</p>
           </div>
           <div class="profile-hero card">
@@ -1559,7 +1596,8 @@ onMounted(async () => {
           </section>
           <section class="card section-card">
             <h3>Моя школа</h3>
-            <div class="form-row">
+            <p v-if="user?.role !== 'admin'">{{ assignedSchoolName }}. {{ user?.role === 'teacher' ? "Школу назначает администратор." : "Школу и класс назначает преподаватель." }}</p>
+            <div v-else class="form-row">
               <select v-model="profileSchool">
                 <option value="">Без школы</option>
                 <option v-for="s in schools" :key="s.id" :value="s.id">
@@ -1591,7 +1629,7 @@ onMounted(async () => {
         <template v-else-if="tab === 'moderation' && isStaff"
           ><div class="page-heading">
             <div class="eyebrow">УПРАВЛЕНИЕ КОНТЕНТОМ</div>
-            <h1>Панель модератора 🛡️</h1>
+            <h1>Панель модератора </h1>
             <p>Работа со спорными переводами и учебными материалами.</p>
           </div>
           <section class="card section-card">
@@ -1609,7 +1647,7 @@ onMounted(async () => {
               <h3>Нет спорных переводов</h3>
               <p>Они появятся, когда участники не смогут прийти к согласию.</p>
             </div>
-            <div v-for="mc in cases" :key="mc.id" class="case-row">
+            <div v-for="mc in cases.filter(c=>c.status === 'open')" :key="mc.id" class="case-row">
               <div>
                 <strong>{{ mc.textBa }}</strong
                 ><span>{{ mc.langPair }} · {{ mc.status }}</span>
@@ -1623,7 +1661,9 @@ onMounted(async () => {
               </button>
             </div>
             <div v-if="candidates.length" class="review-box">
-              <h4>Выберите подтверждённый вариант</h4>
+              <h4>Выберите правильный перевод</h4>
+              <SynonymManager v-if="selectedReviewCase" :key="selectedReviewCase.id" :fragment-id="selectedReviewCase.fragmentId" :language-pair="selectedReviewCase.langPair" @changed="refreshCaseSynonyms" />
+              <form class="form-row" @submit.prevent="proposeModeratorTranslation"><input v-model="moderatorTranslation" placeholder="Свой правильный перевод" maxlength="2000" required/><button class="btn btn-outline" :disabled="loading">Добавить вариант</button></form>
               <label v-for="ca in candidates" :key="ca.id" class="candidate"
                 ><input
                   v-model="resolveCandidate"
@@ -1632,22 +1672,7 @@ onMounted(async () => {
                 /><span>{{ ca.translation }}</span
                 ><small>{{ ca.votes }} голосов</small></label
               >
-              <div class="form-row">
-                <select v-model="aliasCandidate">
-                  <option value="">Синонимичный вариант</option>
-                  <option v-for="ca in candidates" :key="ca.id" :value="ca.id">
-                    {{ ca.translation }}
-                  </option></select
-                ><select v-model="aliasCanonical">
-                  <option value="">Объединить с вариантом</option>
-                  <option v-for="ca in candidates" :key="ca.id" :value="ca.id">
-                    {{ ca.translation }}
-                  </option></select
-                ><button class="btn btn-outline" @click="mergeSynonyms">
-                  Объединить синонимы
-                </button>
-              </div>
-              <button class="btn btn-primary" @click="resolve">
+              <button class="btn btn-primary" :disabled="loading || !resolveCandidate" @click="resolve">
                 Утвердить перевод
               </button>
             </div>
@@ -1732,17 +1757,12 @@ onMounted(async () => {
             v-if="user?.role === 'admin'"
             class="card section-card literature-admin"
           >
-            <h3>📖 Загрузка художественных произведений</h3>
-            <p class="subtext">
-              Доступно только администратору. Загружайте TXT в UTF-8 или
-              вставьте текст, подтверждая право использования. Система
-              автоматически нарежет текст на предложения, а ИИ предложит
-              переводы. До проверки материалы не появятся в заданиях.
-            </p>
+            <h3> Загрузка исходных текстов</h3>
+
             <div class="form-row">
               <input
                 v-model="literatureMeta.title"
-                placeholder="Название произведения"
+                placeholder="Название исходного текста"
                 maxlength="200"
               /><input
                 v-model="literatureMeta.author"
@@ -1757,12 +1777,7 @@ onMounted(async () => {
                   v-model="literatureMeta.sourceLang"
                   maxlength="3"
                   placeholder="ba" /></label
-              ><label
-                >Лицензия / основание использования
-                <input
-                  v-model="literatureMeta.license"
-                  placeholder="public-domain или разрешение правообладателя"
-              /></label>
+              >
             </div>
             <textarea
               v-model="literatureMeta.copyrightNote"
@@ -1799,7 +1814,7 @@ onMounted(async () => {
               v-if="!literatureFile"
               v-model="literatureText"
               rows="5"
-              placeholder="Или вставьте полный текст произведения..."
+              placeholder="Или вставьте исходный текст..."
             ></textarea>
             <button
               class="btn btn-primary"
@@ -1813,7 +1828,9 @@ onMounted(async () => {
             >
               <Plus :size="17" /> Импортировать и нарезать текст
             </button>
-            <div class="section-head" style="margin-top: 25px">
+          </section>
+          <section v-if="user?.role === 'admin'" class="card section-card drafts-panel">
+            <div class="section-head">
               <h3>Черновики на проверке ({{ literatureDrafts.length }})</h3>
               <button
                 class="btn btn-small btn-outline"
@@ -1827,6 +1844,7 @@ onMounted(async () => {
                 >Направление для генерации
                 <select
                   v-model="literaturePair"
+                  :disabled="!!literatureBusy"
                   @change="safe(loadLiteratureDrafts)"
                 >
                   <option
@@ -1839,103 +1857,29 @@ onMounted(async () => {
                 </select></label
               >
             </div>
-            <p class="subtext">
-              Для ИИ требуется AI_API_KEY в .env сервера. Перевод и намеренная
-              ошибка — только предложения модели; администратор обязан проверить
-              обе версии. Без ключа импорт и ручная работа с фрагментами
-              доступны.
-            </p>
-            <div
-              v-for="fragment in literatureDrafts"
-              :key="fragment.id"
-              class="literature-draft"
-            >
-              <div>
-                <strong>{{ fragment.text }}</strong>
-                <p class="subtext">
-                  {{ fragment.title }} · {{ fragment.chapter }} · язык
-                  {{ fragment.sourceLang }} · вариантов:
-                  {{ fragment.candidates }}
-                </p>
+
+            <label class="form-label">Поиск в черновиках<input v-model="draftsSearch" type="search" placeholder="Слово, перевод или название источника" @input="searchDrafts" /></label>
+            <div class="drafts-scroll" role="region" aria-label="Список черновиков" tabindex="0">
+            <p v-if="!literatureDrafts.length" class="subtext">{{ draftsSearch ? "Ничего не найдено" : "Черновиков нет" }}</p>
+            <article v-for="fragment in literatureDrafts" :key="fragment.id" class="literature-draft">
+              <strong>{{ fragment.text }}</strong>
+              <p class="subtext">{{ fragment.title }} · {{ fragment.sourceLang }}</p>
+              <div v-if="literatureAIResults[fragment.id]" class="stack-form draft-proposals">
+                <label>Потенциальный перевод 1<textarea v-model="literatureAIResults[fragment.id]!.first" maxlength="2000" /></label>
+                <label>Потенциальный перевод 2<textarea v-model="literatureAIResults[fragment.id]!.second" maxlength="2000" /></label>
               </div>
-              <div
-                v-if="literatureAIResults[fragment.id] || fragment.correct"
-                class="literature-ai-result"
-              >
-                <p>
-                  <b>Предположительно верно:</b>
-                  {{
-                    literatureAIResults[fragment.id]?.correct ||
-                    fragment.correct
-                  }}
-                </p>
-                <p>
-                  <b>Преднамеренная ошибка:</b>
-                  {{
-                    literatureAIResults[fragment.id]?.incorrect ||
-                    fragment.incorrect
-                  }}
-                </p>
-                <p class="subtext">
-                  {{
-                    literatureAIResults[fragment.id]?.errorExplanation ||
-                    fragment.errorExplanation
-                  }}
-                </p>
+              <div class="inline-actions draft-actions">
+                <button class="btn btn-small btn-outline" :disabled="!!literatureBusy || loading" @click="generateLiterature(fragment.id)">{{ literatureBusy === fragment.id ? "Генерируются переводы…" : "Предложить переводы ИИ" }}</button>
+                <button class="btn btn-small btn-outline" :disabled="!!literatureBusy || loading" @click="saveLiteratureTranslations(fragment.id)">Сохранить варианты</button>
+                <button class="btn btn-small btn-primary" :disabled="!!literatureBusy || loading || !literatureAIResults[fragment.id]?.first.trim() || !literatureAIResults[fragment.id]?.second.trim()" @click="moderateLiterature(fragment.id,'publish')">Опубликовать</button>
+                <button class="btn btn-small btn-outline" :disabled="!!literatureBusy || loading" @click="moderateLiterature(fragment.id,'reject')">Отклонить</button>
               </div>
-              <div class="inline-actions">
-                <button
-                  class="btn btn-small btn-outline"
-                  :disabled="!!literatureBusy"
-                  @click="generateLiterature(fragment.id)"
-                >
-                  ✨ Сгенерировать ИИ
-                </button>
-                <div v-if="literatureAIResults[fragment.id]" class="stack-form">
-                  <label
-                    >Правильный перевод<textarea
-                      v-model="literatureAIResults[fragment.id]!.correct"
-                      maxlength="2000"
-                    /></label
-                  ><label
-                    >Заведомо ошибочный перевод<textarea
-                      v-model="literatureAIResults[fragment.id]!.incorrect"
-                      maxlength="2000"
-                    /></label
-                  ><button
-                    class="btn btn-outline"
-                    @click="saveLiteratureTranslations(fragment.id)"
-                  >
-                    Сохранить проверенные варианты
-                  </button>
-                </div>
-                <button
-                  class="btn btn-small btn-primary"
-                  :disabled="!!literatureBusy"
-                  @click="moderateLiterature(fragment.id, 'publish')"
-                >
-                  Опубликовать
-                </button>
-                <button
-                  class="btn btn-small btn-outline"
-                  :disabled="!!literatureBusy"
-                  @click="moderateLiterature(fragment.id, 'reject')"
-                >
-                  Отклонить
-                </button>
-              </div>
+            </article>
             </div>
-            <p v-if="!literatureDrafts.length" class="subtext">
-              Нет черновиков. Добавьте произведение для начала работы.
-            </p>
           </section>
           <section v-if="user?.role === 'admin'" class="card section-card">
             <h3>Управление языковыми парами</h3>
-            <p class="subtext">
-              Добавляйте направления перевода без изменения Go-кода. Чтобы
-              задания работали, добавьте исходные фрагменты и варианты перевода
-              на выбранный язык.
-            </p>
+
             <div class="form-row">
               <input
                 v-model="newPair.sourceLang"
@@ -1980,6 +1924,13 @@ onMounted(async () => {
             </div>
           </section>
           <section v-if="user?.role === 'admin'" class="card section-card">
+            <h3>Назначить школу преподавателю</h3>
+            <p class="subtext">Сначала назначьте пользователю роль преподавателя, затем укажите его ID и школу. Преподаватель сможет создавать классы только в этой школе.</p>
+            <form class="form-row" @submit.prevent="assignTeacherSchool">
+              <input v-model="teacherToAssign" placeholder="ID преподавателя" required />
+              <select v-model="teacherSchool" required><option value="">Школа преподавателя</option><option v-for="s in schools" :key="s.id" :value="s.id">{{ s.name }}</option></select>
+              <button class="btn btn-primary" :disabled="loading">Назначить школу</button>
+            </form>
             <h3>Роли пользователей</h3>
             <p class="subtext">
               Назначьте роль по UUID из профиля пользователя.
@@ -2001,8 +1952,8 @@ onMounted(async () => {
         >
       </main>
       <footer class="footer">
-        © 2026 ТелемКүпер · Башкирская языковая школа
-        <span>Сохраняем язык вместе 💚</span>
+         2026 ТелемКүпер · Башкирская языковая школа
+        <span>Сохраняем язык вместе </span>
       </footer>
     </div>
     <div v-if="toast" class="toast">

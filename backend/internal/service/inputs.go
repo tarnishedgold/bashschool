@@ -22,7 +22,7 @@ type AddStudentInput struct {
 	StudentID string `json:"studentId" binding:"required,uuid"`
 }
 type CreateClassInput struct {
-	SchoolID string `json:"schoolId" binding:"required,uuid"`
+	SchoolID string `json:"schoolId" binding:"omitempty,uuid"`
 	Name     string `json:"name" binding:"required"`
 }
 type CreateSchoolInput struct {
@@ -59,8 +59,8 @@ type MergeCandidatesInput struct {
 }
 type SaveManualTranslationsInput struct {
 	LanguagePair string `json:"languagePair" binding:"required"`
-	Correct      string `json:"correct" binding:"required,max=2000"`
-	Incorrect    string `json:"incorrect" binding:"required,max=2000"`
+	First        string `json:"first" binding:"required,max=2000"`
+	Second       string `json:"second" binding:"required,max=2000"`
 }
 type PublishLiteratureFragmentInput struct {
 	LanguagePair string `json:"languagePair" binding:"required"`

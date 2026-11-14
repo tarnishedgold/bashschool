@@ -29,6 +29,7 @@ type CountCandidateVotesRecord struct {
 }
 
 type ListCandidateVotesRecord struct {
+	CanonicalID *string
 	ID          string
 	Translation string
 	Votes       int

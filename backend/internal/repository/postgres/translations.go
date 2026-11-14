@@ -6,7 +6,7 @@ import (
 	"bashkir-school/backend/internal/service"
 )
 
-func (q *Queries) ListConfirmedTranslations(ctx context.Context, value string) ([]service.ListConfirmedTranslationsRecord, error) {
+func (q *Queries) ListConfirmedTranslations(ctx context.Context, value string, search string) ([]service.ListConfirmedTranslationsRecord, error) {
 	rows, err := q.db.Query(ctx, `SELECT t.id,
        t.fragment_id,
        f.text_ba,
@@ -16,15 +16,18 @@ func (q *Queries) ListConfirmedTranslations(ctx context.Context, value string) (
        t.status,
        m.title,
        COALESCE(f.chapter, ''),
-       t.updated_at
+       t.updated_at,
+       ARRAY(SELECT DISTINCT c.translation FROM candidates c WHERE c.fragment_id=t.fragment_id AND c.lang_pair=t.lang_pair AND translations_equivalent(t.fragment_id,t.lang_pair,c.translation,t.translation) AND normalize_translation(c.translation)<>normalize_translation(t.translation) ORDER BY c.translation)
 FROM translations t
 JOIN fragments f ON f.id = t.fragment_id
 JOIN materials m ON m.id = f.material_id
 WHERE t.status = 'confirmed'
     AND ($1 = ''
          OR t.lang_pair = $1)
+ AND ($2='' OR strpos(normalize_translation(f.text_ba||' '||t.translation||' '||m.title),normalize_translation($2))>0
+ OR EXISTS(SELECT 1 FROM candidates c WHERE c.fragment_id=t.fragment_id AND c.lang_pair=t.lang_pair AND translations_equivalent(t.fragment_id,t.lang_pair,c.translation,t.translation) AND strpos(normalize_translation(c.translation),normalize_translation($2))>0))
 ORDER BY t.updated_at DESC
-LIMIT 500`, value)
+LIMIT 500`, value, search)
 	if err != nil {
 		return nil, persistenceError(err)
 	}
@@ -32,7 +35,7 @@ LIMIT 500`, value)
 	records := []service.ListConfirmedTranslationsRecord{}
 	for rows.Next() {
 		var record service.ListConfirmedTranslationsRecord
-		if err = rows.Scan(&record.ID, &record.FragmentID, &record.Text, &record.LanguagePair, &record.Translation, &record.Count, &record.Status, &record.Title, &record.Chapter, &record.Updated); err != nil {
+		if err = rows.Scan(&record.ID, &record.FragmentID, &record.Text, &record.LanguagePair, &record.Translation, &record.Count, &record.Status, &record.Title, &record.Chapter, &record.Updated, &record.Synonyms); err != nil {
 			return nil, persistenceError(err)
 		}
 		records = append(records, record)

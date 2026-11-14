@@ -15,7 +15,7 @@ func (q *Queries) ListModerationCases(ctx context.Context) ([]service.ListModera
        mc.created_at
 FROM moderation_cases mc
 JOIN fragments f ON f.id = mc.fragment_id
-ORDER BY mc.created_at DESC
+ORDER BY (mc.status='open') DESC,mc.created_at DESC
 LIMIT 100`)
 	if err != nil {
 		return nil, persistenceError(err)
@@ -69,28 +69,16 @@ WHERE id = $1
 func (q *Queries) CountCandidateVotes(ctx context.Context, fid string, pair string, tr string) (service.CountCandidateVotesRecord, error) {
 	var record service.CountCandidateVotesRecord
 	err := q.db.QueryRow(ctx, `SELECT count(*)
-FROM
-    (SELECT DISTINCT ON (a.user_id) a.user_id,
-                        a.candidate_id
-     FROM answers a
-     JOIN tasks t ON t.id = a.task_id
-     WHERE t.fragment_id = $1
-         AND t.lang_pair = $2
-     ORDER BY a.user_id,
-              a.created_at DESC,
-              a.id DESC) latest
+FROM (SELECT user_id,candidate_id FROM translation_votes WHERE fragment_id=$1 AND lang_pair=$2) latest
 JOIN candidates ca ON ca.id = latest.candidate_id
 LEFT JOIN candidates root ON root.id = ca.canonical_id
-WHERE normalize_translation(COALESCE(root.translation, ca.translation)) = normalize_translation($3)`, fid, pair, tr).Scan(&record.Votes)
+WHERE translations_equivalent($1,$2,ca.translation,$3)`, fid, pair, tr).Scan(&record.Votes)
 	return record, persistenceError(err)
 }
 
 func (q *Queries) MarkReviewedCandidates(ctx context.Context, fid string, pair string, tr string) (service.Command, error) {
 	return q.exec(ctx, `UPDATE candidates ca
-SET is_correct = (normalize_translation(COALESCE(
-                                                     (SELECT r.translation
-                                                      FROM candidates r
-                                                      WHERE r.id = ca.canonical_id),ca.translation)) = normalize_translation($3))
+SET is_correct = translations_equivalent($1,$2,ca.translation,$3)
 WHERE ca.fragment_id = $1
     AND ca.lang_pair = $2`, fid, pair, tr)
 }
@@ -118,9 +106,10 @@ WHERE id = $3`, tr, id, id2)
 func (q *Queries) ListCandidateVotes(ctx context.Context, id string, value string) ([]service.ListCandidateVotesRecord, error) {
 	rows, err := q.db.Query(ctx, `SELECT ca.id,
        ca.translation,
+       ca.canonical_id,
        COUNT(DISTINCT a.user_id) AS votes
 FROM candidates ca
-LEFT JOIN answers a ON a.candidate_id = ca.id
+LEFT JOIN translation_votes a ON a.candidate_id = ca.id
 WHERE ca.fragment_id = $1
     AND ($2 = ''
          OR ca.lang_pair = $2)
@@ -134,7 +123,7 @@ ORDER BY votes DESC`, id, value)
 	records := []service.ListCandidateVotesRecord{}
 	for rows.Next() {
 		var record service.ListCandidateVotesRecord
-		if err = rows.Scan(&record.ID, &record.Translation, &record.Votes); err != nil {
+		if err = rows.Scan(&record.ID, &record.Translation, &record.CanonicalID, &record.Votes); err != nil {
 			return nil, persistenceError(err)
 		}
 		records = append(records, record)
@@ -144,17 +133,17 @@ ORDER BY votes DESC`, id, value)
 
 func (q *Queries) CreateSeedCandidate(ctx context.Context, id string, languagePair string, translation string) (service.CreateSeedCandidateRecord, error) {
 	var record service.CreateSeedCandidateRecord
-	err := q.db.QueryRow(ctx, `INSERT INTO candidates(fragment_id, lang_pair, TRANSLATION, is_seed)
-SELECT f.id,
-       lp.code,
-       $3,
-       TRUE
-FROM fragments f
-JOIN language_pairs lp ON lp.source_lang = f.source_lang
-AND lp.code = $2
-AND lp.active = TRUE
-WHERE f.id = $1 ON CONFLICT(fragment_id, lang_pair, TRANSLATION) DO
-    UPDATE
-    SET TRANSLATION = EXCLUDED.translation RETURNING id`, id, languagePair, translation).Scan(&record.ID)
+	err := q.db.QueryRow(ctx, `WITH candidate AS (
+ INSERT INTO candidates(fragment_id,lang_pair,translation,is_seed)
+ SELECT f.id,lp.code,$3,TRUE FROM fragments f
+ JOIN language_pairs lp ON lp.source_lang=f.source_lang AND lp.code=$2 AND lp.active
+ WHERE f.id=$1
+ ON CONFLICT(fragment_id,lang_pair,translation) DO UPDATE SET translation=EXCLUDED.translation
+ RETURNING id,fragment_id,lang_pair
+), review AS (
+ INSERT INTO moderation_cases(fragment_id,lang_pair)
+ SELECT c.fragment_id,c.lang_pair FROM candidate c JOIN fragments f ON f.id=c.fragment_id WHERE f.review_status='published'
+ ON CONFLICT(fragment_id,lang_pair) DO UPDATE SET status='open',resolved_at=NULL
+) SELECT id FROM candidate`, id, languagePair, translation).Scan(&record.ID)
 	return record, persistenceError(err)
 }

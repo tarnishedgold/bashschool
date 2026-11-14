@@ -1,6 +1,7 @@
 package service
 
 type ListAchievementsRecord struct {
+	Criterion string
 	Code      string
 	Title     string
 	Desc      string

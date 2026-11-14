@@ -50,6 +50,22 @@ func (s *Service) MyClasses(ctx context.Context, p domain.Parameters) (domain.Re
 	return domain.OK(arr), nil
 }
 func (s *Service) CreateClass(ctx context.Context, p domain.Parameters, in CreateClassInput) (domain.Result, error) {
+	if p.Actor.Role != "teacher" && p.Actor.Role != "admin" {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "FORBIDDEN", "Создавать классы может преподаватель")
+	}
+	if p.Actor.Role == "teacher" {
+		profile, err := s.store.GetUserProfile(ctx, p.Actor.ID)
+		if err != nil {
+			return domain.Result{}, err
+		}
+		if profile.School == nil {
+			return domain.Result{}, domain.Failure(domain.Forbidden, "SCHOOL_NOT_ASSIGNED", "Администратор ещё не назначил вам школу")
+		}
+		if in.SchoolID != "" && in.SchoolID != *profile.School {
+			return domain.Result{}, domain.Failure(domain.Forbidden, "WRONG_SCHOOL", "Можно создавать классы только в назначенной школе")
+		}
+		in.SchoolID = *profile.School
+	}
 	var id string
 	recordCreateClass, err := s.store.CreateClass(ctx, in.SchoolID, p.Actor.ID, in.Name)
 	id = recordCreateClass.ID

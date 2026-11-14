@@ -35,7 +35,8 @@ func (q *Queries) ListUserClasses(ctx context.Context, id string) ([]service.Lis
        cl.teacher_id
 FROM classes cl
 JOIN schools s ON s.id = cl.school_id
-WHERE cl.teacher_id = $1
+WHERE (cl.teacher_id = $1 AND cl.school_id=(SELECT school_id FROM users WHERE id=$1))
+    OR (SELECT role FROM users WHERE id=$1)='admin'
     OR EXISTS
         (SELECT 1
          FROM class_members cm
@@ -60,7 +61,7 @@ ORDER BY cl.name`, id)
 func (q *Queries) CreateClass(ctx context.Context, schoolID string, id string, name string) (service.CreateClassRecord, error) {
 	var record service.CreateClassRecord
 	err := q.db.QueryRow(ctx, `INSERT INTO classes(school_id, teacher_id, name)
-VALUES($1,$2,$3) RETURNING id`, schoolID, id, name).Scan(&record.ID)
+SELECT $1,$2,$3 FROM users u WHERE u.id=$2 AND (u.role='admin' OR (u.role='teacher' AND u.school_id=$1)) RETURNING id`, schoolID, id, name).Scan(&record.ID)
 	return record, persistenceError(err)
 }
 
@@ -70,7 +71,7 @@ func (q *Queries) CanManageClass(ctx context.Context, id string, id1 string, rol
     (SELECT 1
      FROM classes
      WHERE id = $1
-         AND (teacher_id = $2
+         AND ((teacher_id = $2 AND $3='teacher' AND school_id=(SELECT school_id FROM users WHERE id=$2))
               OR $3 = 'admin'))`, id, id1, role).Scan(&record.Exists)
 	return record, persistenceError(err)
 }
@@ -81,7 +82,7 @@ SELECT $1,
        id
 FROM users
 WHERE id = $2
-    AND ROLE = 'student' ON CONFLICT DO
+    AND ROLE = 'student' ON CONFLICT(class_id,user_id) DO
     UPDATE
     SET user_id = EXCLUDED.user_id`, id, studentID)
 }

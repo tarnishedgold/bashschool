@@ -14,12 +14,12 @@ func (s *Service) Progress(ctx context.Context, p domain.Parameters) (domain.Res
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось получить прогресс")
 	}
-	level := 1 + xp/200
+	level, xpInLevel, xpForNextLevel := domain.LevelProgress(xp)
 	return domain.OK(domain.Object{
 		"xp":                     xp,
 		"level":                  level,
-		"xpInLevel":              xp % 200,
-		"xpForNextLevel":         200,
+		"xpInLevel":              xpInLevel,
+		"xpForNextLevel":         xpForNextLevel,
 		"streak":                 streak,
 		"longestStreak":          longest,
 		"completedTasks":         completed,
@@ -37,6 +37,11 @@ func (s *Service) Achievements(ctx context.Context, p domain.Parameters) (domain
 			return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось получить достижения")
 		}
 	}
+	profile, err := s.store.GetLearningProgress(ctx, p.Actor.ID)
+	if err != nil {
+		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось получить уровень")
+	}
+	level, _, _ := domain.LevelProgress(profile.XP)
 	rows1, err := s.store.ListAchievements(ctx)
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка достижений")
@@ -49,12 +54,18 @@ func (s *Service) Achievements(ctx context.Context, p domain.Parameters) (domain
 		{
 			code, title, desc, threshold = row.Code, row.Title, row.Desc, row.Threshold
 
+			progress := done
+			if row.Criterion == "level" {
+				progress = level
+			}
 			out = append(out, domain.Object{
 				"code":        code,
 				"name":        title,
 				"description": desc,
-				"unlocked":    done >= threshold,
+				"unlocked":    progress >= threshold,
 				"threshold":   threshold,
+				"criterion":   row.Criterion,
+				"progress":    progress,
 			})
 		}
 

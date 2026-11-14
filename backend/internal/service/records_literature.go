@@ -6,16 +6,15 @@ type CreateTextMaterialRecord struct {
 }
 
 type ListContentDraftsRecord struct {
-	ID               string
-	Text             string
-	Title            string
-	Chapter          string
-	Candidates       int
-	Status           string
-	SourceLang       string
-	Correct          *string
-	Incorrect        *string
-	ErrorExplanation *string
+	ID         string
+	Text       string
+	Title      string
+	Chapter    string
+	Candidates int
+	Status     string
+	SourceLang string
+	First      *string
+	Second     *string
 }
 
 type GetGenerationSourceRecord struct {

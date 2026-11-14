@@ -112,6 +112,9 @@ func (s *Service) Me(ctx context.Context, p domain.Parameters) (domain.Result, e
 	}), nil
 }
 func (s *Service) UpdateMe(ctx context.Context, p domain.Parameters, in UpdateMeInput) (domain.Result, error) {
+	if p.Actor.Role != "admin" && (in.SchoolID != nil || in.ClearSchool) {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "SCHOOL_MANAGED_BY_TEACHER", "Школу назначает администратор или преподаватель при добавлении ученика в класс")
+	}
 	if in.DisplayName != nil && len(strings.TrimSpace(*in.DisplayName)) < 2 {
 		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_NAME", "Имя должно содержать минимум 2 символа")
 	}

@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/usr/bin/.env sh
 set -eu
 BASE="${API_URL:-http://localhost:8080/api/v1}"
 if ! curl --fail --silent "${BASE%/api/v1}/health"; then

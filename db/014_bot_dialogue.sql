@@ -1,0 +1,1 @@
+ALTER TABLE bot_sessions ADD COLUMN IF NOT EXISTS context jsonb NOT NULL DEFAULT '{}';

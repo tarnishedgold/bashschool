@@ -14,6 +14,7 @@ export type Task = {
   fragmentId: string;
   sourceText: string;
   suggestedTranslation: string;
+  options: string[];
   languagePair: string;
   status: "pending" | "completed";
   source?: {
@@ -37,6 +38,7 @@ export type Progress = {
   confirmedContributions: number;
 };
 export type DailyQuest = {
+  category: "exercises" | "translations";
   code: string;
   title: string;
   description: string;
@@ -48,6 +50,8 @@ export type DailyQuest = {
 };
 export type DailyQuestsResponse = { date: string; quests: DailyQuest[] };
 export type AnswerResult = {
+  correct: boolean;
+  correctTranslation: string;
   status: string;
   xpEarned: number;
   baseXp: number;
@@ -84,6 +88,9 @@ export type Material = {
   description: string;
 };
 export type Translation = {
+  fragmentId: string;
+  langPair: string;
+  synonyms: string[];
   id: string;
   textBa: string;
   translation: string;

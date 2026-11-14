@@ -15,19 +15,12 @@ func (q *Queries) GetLearningProgress(ctx context.Context, id string) (service.G
      FROM tasks
      WHERE user_id = $1
          AND status = 'completed'),
-    (SELECT count(*)
-     FROM answers a
-     JOIN translations tr ON tr.fragment_id =
-         (SELECT fragment_id
-          FROM tasks
-          WHERE id = a.task_id)
-     AND tr.lang_pair =
-         (SELECT lang_pair
-          FROM tasks
-          WHERE id = a.task_id)
-     AND tr.translation = a.translation
-     AND tr.status = 'confirmed'
-     WHERE a.user_id = $1)
+    (SELECT count(*) FROM translation_votes v
+     JOIN candidates c ON c.id=v.candidate_id
+     LEFT JOIN candidates root ON root.id=c.canonical_id
+     JOIN translations tr ON tr.fragment_id=v.fragment_id AND tr.lang_pair=v.lang_pair AND tr.status='confirmed'
+     AND normalize_translation(tr.translation)=normalize_translation(COALESCE(root.translation,c.translation))
+     WHERE v.user_id=$1)
 FROM users
 WHERE id = $1`, id).Scan(&record.XP, &record.Streak, &record.Longest, &record.Completed, &record.Confirmed)
 	return record,
@@ -48,9 +41,10 @@ func (q *Queries) ListAchievements(ctx context.Context) ([]service.ListAchieveme
 	rows, err := q.db.Query(ctx, `SELECT code,
        title,
        description,
-       threshold
+       threshold,
+       criterion
 FROM achievements
-ORDER BY threshold`)
+ORDER BY criterion,threshold`)
 	if err != nil {
 		return nil, persistenceError(err)
 	}
@@ -58,7 +52,7 @@ ORDER BY threshold`)
 	records := []service.ListAchievementsRecord{}
 	for rows.Next() {
 		var record service.ListAchievementsRecord
-		if err = rows.Scan(&record.Code, &record.Title, &record.Desc, &record.Threshold); err != nil {
+		if err = rows.Scan(&record.Code, &record.Title, &record.Desc, &record.Threshold, &record.Criterion); err != nil {
 			return nil, persistenceError(err)
 		}
 		records = append(records, record)

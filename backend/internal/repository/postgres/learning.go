@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 
 	"bashkir-school/backend/internal/service"
 )
@@ -30,7 +31,7 @@ func (q *Queries) FindPendingTask(ctx context.Context, userID string, pair strin
 	err := q.db.QueryRow(ctx, `SELECT t.id,
        t.fragment_id,
        f.text_ba,
-       c.translation,
+       COALESCE(t.answer_options->>0,c.translation),
        t.lang_pair,
        t.status
 FROM tasks t
@@ -39,43 +40,38 @@ JOIN candidates c ON c.id = t.candidate_id
 WHERE t.user_id = $1
     AND t.lang_pair = $2
     AND t.assigned_date = CURRENT_DATE
-    AND t.status = 'pending'`, userID, pair).Scan(&record.ID, &record.FragmentID, &record.Text, &record.Translation, &record.Pair, &record.Status)
+    AND t.status = 'pending'
+    AND t.expected_translation IS NOT NULL AND jsonb_array_length(t.answer_options)=2`, userID, pair).Scan(&record.ID, &record.FragmentID, &record.Text, &record.Translation, &record.Pair, &record.Status)
 	return record, persistenceError(err)
 }
 
 func (q *Queries) AssignUnseenTask(ctx context.Context, userID string, pair string) (service.AssignUnseenTaskRecord, error) {
 	var record service.AssignUnseenTaskRecord
-	err := q.db.QueryRow(ctx, `WITH chosen AS
-    (SELECT f.id AS fid,
-            c.id AS cid
-     FROM fragments f
-     JOIN candidates c ON c.fragment_id = f.id
-     AND c.lang_pair = $2
-     JOIN language_pairs lp ON lp.code = c.lang_pair
-     AND lp.source_lang = f.source_lang
-     AND lp.active = TRUE
-     WHERE f.review_status = 'published'
-         AND c.is_seed
-         AND NOT EXISTS
-             (SELECT 1
-              FROM tasks OLD
-              WHERE old.user_id = $1
-                  AND old.fragment_id = f.id
-                  AND old.lang_pair = $2)
-     ORDER BY random()
-     LIMIT 1),
-     selected AS
-    (SELECT *
-     FROM chosen)
-INSERT INTO tasks(user_id, fragment_id, candidate_id, lang_pair)
-SELECT $1,
-       fid,
-       cid,
-       $2
-FROM selected ON CONFLICT(user_id, lang_pair, assigned_date)
-WHERE status = 'pending' DO
-    UPDATE
-    SET user_id = EXCLUDED.user_id RETURNING id`,
+	err := q.db.QueryRow(ctx, `WITH chosen AS (
+ SELECT f.id AS fid,c.id AS cid,approved.translation AS expected,
+ CASE WHEN random()<0.5 THEN jsonb_build_array(approved.translation,wrong.translation)
+ ELSE jsonb_build_array(wrong.translation,approved.translation) END AS options
+ FROM fragments f
+ JOIN translations approved ON approved.fragment_id=f.id AND approved.lang_pair=$2 AND approved.status='confirmed'
+ JOIN candidates c ON c.fragment_id=f.id AND c.lang_pair=$2 AND normalize_translation(c.translation)=normalize_translation(approved.translation)
+ JOIN language_pairs lp ON lp.code=$2 AND lp.source_lang=f.source_lang AND lp.active
+ JOIN LATERAL (
+  SELECT bank.translation FROM translations bank JOIN fragments other ON other.id=bank.fragment_id
+  WHERE bank.lang_pair=$2 AND bank.status='confirmed' AND bank.fragment_id<>f.id AND other.review_status='published'
+  AND other.source_lang=f.source_lang AND normalize_translation(other.text_ba)<>normalize_translation(f.text_ba)
+  AND NOT translations_equivalent(f.id,$2,bank.translation,approved.translation)
+  AND NOT EXISTS(SELECT 1 FROM candidates aliases WHERE aliases.fragment_id=f.id AND aliases.lang_pair=$2
+      AND (aliases.is_correct=TRUE OR aliases.canonical_id IS NOT NULL OR aliases.is_seed) AND normalize_translation(aliases.translation)=normalize_translation(bank.translation))
+  ORDER BY random() LIMIT 1
+ ) wrong ON TRUE
+ WHERE f.review_status='published'
+ AND NOT EXISTS(SELECT 1 FROM tasks old WHERE old.user_id=$1 AND old.fragment_id=f.id AND old.lang_pair=$2 AND old.status<>'retired')
+ ORDER BY random() LIMIT 1
+)
+INSERT INTO tasks(user_id,fragment_id,candidate_id,lang_pair,expected_translation,answer_options)
+SELECT $1,fid,cid,$2,expected,options FROM chosen
+ON CONFLICT(user_id,lang_pair,assigned_date) WHERE status='pending'
+DO UPDATE SET user_id=EXCLUDED.user_id RETURNING id`,
 
 		userID, pair).Scan(&record.ID)
 	return record, persistenceError(err)
@@ -85,7 +81,7 @@ func (q *Queries) GetAssignedTask(ctx context.Context, id string) (service.GetAs
 	var record service.GetAssignedTaskRecord
 	err := q.db.QueryRow(ctx, `SELECT t.fragment_id,
        f.text_ba,
-       c.translation,
+       COALESCE(t.answer_options->>0,c.translation),
        t.lang_pair,
        t.status
 FROM tasks t
@@ -98,7 +94,7 @@ WHERE t.id = $1`, id).Scan(&record.FragmentID, &record.Text, &record.Translation
 func (q *Queries) ListTaskHistory(ctx context.Context, id string, limit int) ([]service.ListTaskHistoryRecord, error) {
 	rows, err := q.db.Query(ctx, `SELECT t.id,
        f.text_ba,
-       c.translation,
+       COALESCE(t.answer_options->>0,c.translation),
        t.status,
        COALESCE(t.completed_at, t.assigned_date::timestamptz)
 FROM tasks t
@@ -128,7 +124,7 @@ func (q *Queries) LockOwnedTask(ctx context.Context, taskID string, userID strin
        t.candidate_id,
        t.fragment_id,
        t.lang_pair,
-       c.translation
+       COALESCE(t.answer_options->>0,c.translation)
 FROM tasks t
 JOIN candidates c ON c.id = t.candidate_id
 WHERE t.id = $1
@@ -202,10 +198,10 @@ func (q *Queries) RecordTaskReward(ctx context.Context, userID string, taskID st
 VALUES($1,'task_completed',$2,10) ON CONFLICT DO NOTHING`, userID, taskID)
 }
 
-func (q *Queries) AdvanceUserProgress(ctx context.Context, userID string) (service.AdvanceUserProgressRecord, error) {
+func (q *Queries) AdvanceUserProgress(ctx context.Context, userID string, reward int) (service.AdvanceUserProgressRecord, error) {
 	var record service.AdvanceUserProgressRecord
 	err := q.db.QueryRow(ctx, `UPDATE users
-SET xp = xp + 10,
+SET xp = xp + $2,
     streak = CASE
                  WHEN last_active_date = CURRENT_DATE THEN streak
                  WHEN last_active_date = CURRENT_DATE-1 THEN streak + 1
@@ -218,7 +214,7 @@ SET xp = xp + 10,
                                                        END),
              last_active_date = CURRENT_DATE
 WHERE id = $1 RETURNING xp,
-                        streak`, userID).Scan(&record.XP, &record.Streak)
+                        streak`, userID, reward).Scan(&record.XP, &record.Streak)
 	return record, persistenceError(err)
 }
 
@@ -233,7 +229,7 @@ func (q *Queries) GetOwnedTask(ctx context.Context, id string, id1 string) (serv
 	err := q.db.QueryRow(ctx, `SELECT t.id,
        t.fragment_id,
        f.text_ba,
-       ca.translation,
+       COALESCE(t.answer_options->>0,ca.translation),
        t.lang_pair,
        t.status
 FROM tasks t
@@ -242,4 +238,14 @@ JOIN candidates ca ON ca.id = t.candidate_id
 WHERE t.id = $1
     AND t.user_id = $2`, id, id1).Scan(&record.TaskID, &record.FragmentID, &record.Text, &record.Translation, &record.LanguagePair, &record.Status)
 	return record, persistenceError(err)
+}
+
+func (q *Queries) ExerciseOptions(ctx context.Context, id string) ([]string, error) {
+	var raw []byte
+	if err := q.db.QueryRow(ctx, `SELECT answer_options FROM tasks WHERE id=$1`, id).Scan(&raw); err != nil {
+		return nil, persistenceError(err)
+	}
+	var options []string
+	err := json.Unmarshal(raw, &options)
+	return options, err
 }

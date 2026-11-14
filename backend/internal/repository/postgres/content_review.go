@@ -23,8 +23,7 @@ WHERE f.id = $1
 
 func (q *Queries) ResetSeedCandidates(ctx context.Context, id string, languagePair string) (service.Command, error) {
 	return q.exec(ctx, `UPDATE candidates
-SET is_seed = FALSE,
-              is_correct = NULL
+SET is_seed = FALSE
 WHERE fragment_id = $1
     AND lang_pair = $2`, id, languagePair)
 }
@@ -65,8 +64,8 @@ WHERE id = $1
 	return record, persistenceError(err)
 }
 
-func (q *Queries) MergeSynonymGroup(ctx context.Context, candidateID string, canonicalID string) (service.Command, error) {
-	return q.exec(ctx, `UPDATE candidates
+func (q *Queries) MergeSynonymGroup(ctx context.Context, candidateID string, canonicalID string, reviewerID string) (service.Command, error) {
+	return q.exec(ctx, `WITH changed AS (UPDATE candidates
 SET canonical_id = $2
 WHERE (id = $1
        OR canonical_id = $1)
@@ -79,5 +78,18 @@ WHERE (id = $1
         (SELECT 1
          FROM candidates
          WHERE id = $2
-             AND canonical_id IS NULL)`, candidateID, canonicalID)
+             AND canonical_id IS NULL) RETURNING id)
+INSERT INTO synonym_merges(candidate_id,canonical_id,reviewer_id) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM changed)`, candidateID, canonicalID, reviewerID)
+}
+
+func (q *Queries) InvalidateSynonymExercises(ctx context.Context, id, pair string) error {
+	if _, err := q.exec(ctx, `UPDATE tasks SET status='retired' WHERE fragment_id=$1 AND lang_pair=$2 AND status='pending' AND translations_equivalent(fragment_id,lang_pair,answer_options->>0,answer_options->>1)`, id, pair); err != nil {
+		return err
+	}
+	_, err := q.exec(ctx, `UPDATE vocabulary_practice SET completed_at=now() WHERE fragment_id=$1 AND lang_pair=$2 AND completed_at IS NULL AND translations_equivalent(fragment_id,lang_pair,answer_options->>0,answer_options->>1)`, id, pair)
+	return err
+}
+
+func (q *Queries) CloseEquivalentCase(ctx context.Context, id, pair string) (service.Command, error) {
+	return q.exec(ctx, `UPDATE moderation_cases mc SET status='consensus',resolved_at=now() WHERE mc.fragment_id=$1 AND mc.lang_pair=$2 AND mc.status='open' AND EXISTS(SELECT 1 FROM translations t WHERE t.fragment_id=mc.fragment_id AND t.lang_pair=mc.lang_pair AND t.status='confirmed')`, id, pair)
 }

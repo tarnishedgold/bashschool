@@ -20,8 +20,11 @@ func (s *Service) ImportLiterature(ctx context.Context, p domain.Parameters, in 
 	if in.Field("rightsConfirmed") != "true" {
 		return domain.Result{}, domain.Failure(domain.Invalid, "RIGHTS_REQUIRED", "Подтвердите наличие прав или разрешения на использование произведения")
 	}
+	if license == "" {
+		license = "permission-confirmed"
+	}
 	if len(title) < 2 || len(title) > 200 || len(author) > 200 || len(license) < 3 || len(note) > 500 {
-		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_DATA", "Укажите название, лицензию/разрешение и допустимые поля")
+		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_DATA", "Проверьте название и поля исходного текста")
 	}
 	if !langPattern.MatchString(source) {
 		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_LANGUAGE", "Неправильный код языка")
@@ -72,21 +75,20 @@ func (s *Service) ImportLiterature(ctx context.Context, p domain.Parameters, in 
 }
 
 type literatureDraft struct {
-	ID               string  `json:"id"`
-	Text             string  `json:"text"`
-	Title            string  `json:"title"`
-	Chapter          string  `json:"chapter"`
-	Candidates       int     `json:"candidates"`
-	Status           string  `json:"status"`
-	SourceLang       string  `json:"sourceLang"`
-	Correct          *string `json:"correct"`
-	Incorrect        *string `json:"incorrect"`
-	ErrorExplanation *string `json:"errorExplanation"`
+	ID         string  `json:"id"`
+	Text       string  `json:"text"`
+	Title      string  `json:"title"`
+	Chapter    string  `json:"chapter"`
+	Candidates int     `json:"candidates"`
+	Status     string  `json:"status"`
+	SourceLang string  `json:"sourceLang"`
+	First      *string `json:"first"`
+	Second     *string `json:"second"`
 }
 
 func (s *Service) LiteratureDrafts(ctx context.Context, p domain.Parameters) (domain.Result, error) {
 	pair := p.Filter("langPair", "ba-ru")
-	rows1, err := s.store.ListContentDrafts(ctx, pair)
+	rows1, err := s.store.ListContentDrafts(ctx, pair, p.Filter("q", ""))
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось загрузить черновики")
 	}
@@ -96,9 +98,9 @@ func (s *Service) LiteratureDrafts(ctx context.Context, p domain.Parameters) (do
 		var f literatureDraft
 		{
 			f.ID, f.Text, f.Title, f.Chapter, f.Candidates,
-				f.Status, f.SourceLang, f.Correct, f.Incorrect, f.ErrorExplanation = row.ID, row.Text,
+				f.Status, f.SourceLang, f.First, f.Second = row.ID, row.Text,
 				row.Title,
-				row.Chapter, row.Candidates, row.Status, row.SourceLang, row.Correct, row.Incorrect, row.ErrorExplanation
+				row.Chapter, row.Candidates, row.Status, row.SourceLang, row.First, row.Second
 		}
 
 		arr = append(arr, f)
@@ -146,23 +148,24 @@ func (s *Service) GenerateLiteratureCandidates(ctx context.Context, p domain.Par
 			return domain.Result{}, domain.Failure(domain.Conflict, "NOT_DRAFT", "Фрагмент уже модерирован")
 		}
 	}
-	for _, candidate := range []string{result.Correct, result.Incorrect} {
+	if _, err = tx.ResetSeedCandidates(ctx, p.ID, pair); err != nil {
+		return domain.Result{}, err
+	}
+	for _, candidate := range []string{result.First, result.Second} {
 		if _, err = tx.SaveGeneratedCandidate(ctx, p.ID, pair, candidate); err != nil {
 			return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось сохранить варианты")
 		}
 	}
-	if _, err = tx.SaveAISuggestion(ctx, p.ID, pair, result.Correct, result.Incorrect, s.translator.Model(), result.ErrorExplanation); err != nil {
+	if _, err = tx.SaveAISuggestion(ctx, p.ID, pair, result.First, result.Second, s.translator.Model(), ""); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось сохранить предложения ИИ")
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Ошибка фиксации")
 	}
 	return domain.OK(domain.Object{
-		"correct":          result.Correct,
-		"incorrect":        result.Incorrect,
-		"errorExplanation": result.ErrorExplanation,
-		"status":           "draft",
-		"warning":          "Варианты ИИ требуют проверки администратором до публикации",
+		"first":  result.First,
+		"second": result.Second,
+		"status": "draft",
 	}), nil
 }
 
@@ -191,8 +194,8 @@ func (s *Service) PublishLiteratureFragment(ctx context.Context, p domain.Parame
 	recordCountReviewedVariants, err = tx.CountReviewedVariants(ctx, p.ID, in.LanguagePair)
 	count = recordCountReviewedVariants.Count
 
-	if err != nil || count < 2 {
-		return domain.Result{}, domain.Failure(domain.Conflict, "NEEDS_REVIEW", "Сохраните и проверьте правильный и ошибочный варианты перевода перед публикацией")
+	if err != nil || count < 1 {
+		return domain.Result{}, domain.Failure(domain.Conflict, "NEEDS_REVIEW", "Сохраните потенциальные переводы перед публикацией")
 	}
 	tag, err := tx.PublishReviewedFragment(ctx, p.ID, p.Actor.ID)
 	if err != nil {

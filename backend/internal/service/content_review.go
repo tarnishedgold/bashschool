@@ -11,10 +11,10 @@ import (
 
 // saveManualTranslations provides a complete publication path without external AI.
 func (s *Service) SaveManualTranslations(ctx context.Context, p domain.Parameters, in SaveManualTranslationsInput) (domain.Result, error) {
-	in.Correct = strings.TrimSpace(in.Correct)
-	in.Incorrect = strings.TrimSpace(in.Incorrect)
-	if domain.NormalizeTranslation(in.Correct) == "" || domain.NormalizeTranslation(in.Incorrect) == "" || domain.NormalizeTranslation(in.Correct) == domain.NormalizeTranslation(in.Incorrect) {
-		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_VARIANTS", "Укажите разные правильный и ошибочный переводы")
+	in.First = strings.TrimSpace(in.First)
+	in.Second = strings.TrimSpace(in.Second)
+	if domain.NormalizeTranslation(in.First) == "" || domain.NormalizeTranslation(in.Second) == "" {
+		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_VARIANTS", "Укажите два потенциальных перевода")
 	}
 
 	tx, err := s.store.Begin(ctx)
@@ -39,15 +39,15 @@ func (s *Service) SaveManualTranslations(ctx context.Context, p domain.Parameter
 	if _, err = tx.ResetSeedCandidates(ctx, p.ID, in.LanguagePair); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось обновить варианты")
 	}
-	for _, variant := range []struct {
-		Text    string
-		Correct bool
-	}{{in.Correct, true}, {in.Incorrect, false}} {
-		_, err = tx.SaveReviewedCandidate(ctx, p.ID, in.LanguagePair, variant.Text, variant.Correct, domain.NormalizeTranslation(variant.Text))
-		if err != nil {
+	for _, text := range []string{in.First, in.Second} {
+		if _, err = tx.SaveGeneratedCandidate(ctx, p.ID, in.LanguagePair, text); err != nil {
 			return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось сохранить варианты")
 		}
 	}
+	if _, err = tx.SaveAISuggestion(ctx, p.ID, in.LanguagePair, in.First, in.Second, "manual", ""); err != nil {
+		return domain.Result{}, err
+	}
+
 	if err = tx.Commit(ctx); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось сохранить варианты")
 	}
@@ -57,6 +57,9 @@ func (s *Service) SaveManualTranslations(ctx context.Context, p domain.Parameter
 // mergeCandidates is a human semantic decision, limited to the same fragment
 // and language pair. Flattening aliases prevents cycles and chained groups.
 func (s *Service) MergeCandidates(ctx context.Context, p domain.Parameters, in MergeCandidatesInput) (domain.Result, error) {
+	if p.Actor.Role != "moderator" && p.Actor.Role != "admin" {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "FORBIDDEN", "Синонимы подтверждает модератор или администратор")
+	}
 	if in.CandidateID == in.CanonicalID {
 		return domain.Result{}, domain.Failure(domain.Invalid, "SAME_CANDIDATE", "Выберите два разных варианта")
 	}
@@ -85,12 +88,18 @@ func (s *Service) MergeCandidates(ctx context.Context, p domain.Parameters, in M
 		}
 	}
 	// Recheck roots after taking the fragment lock, including concurrent merges.
-	tag, err := tx.MergeSynonymGroup(ctx, in.CandidateID, in.CanonicalID)
+	tag, err := tx.MergeSynonymGroup(ctx, in.CandidateID, in.CanonicalID, p.Actor.ID)
 	if err != nil || tag.RowsAffected() == 0 {
 		return domain.Result{}, domain.Failure(domain.Conflict, "GROUP_CHANGED", "Группа изменилась. Обновите варианты.")
 	}
+	if err = tx.InvalidateSynonymExercises(ctx, fragment, pair); err != nil {
+		return domain.Result{}, err
+	}
 	if err = s.reconcileTranslation(ctx, tx, fragment, pair); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось пересчитать согласование")
+	}
+	if _, err = tx.CloseEquivalentCase(ctx, fragment, pair); err != nil {
+		return domain.Result{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось сохранить группу")

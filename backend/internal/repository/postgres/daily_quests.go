@@ -14,18 +14,19 @@ SELECT $1,
        CURRENT_DATE,
        q.code
 FROM (
-      VALUES ('three_translations'),('five_translations'),('one_correction')) AS q(code) ON CONFLICT(user_id, quest_date, code) DO NOTHING`, userID)
+      VALUES ('three_translations'),('five_translations'),('one_correction'),('three_exercises'),('five_exercises'),('one_correct_exercise')) AS q(code) ON CONFLICT(user_id, quest_date, code) DO NOTHING`, userID)
 }
 
 func (q *Queries) CountDailyAnswers(ctx context.Context, userID string) (service.CountDailyAnswersRecord, error) {
 	var record service.CountDailyAnswersRecord
 	err := q.db.QueryRow(ctx, `SELECT COUNT(*)::int,
        COUNT(*) FILTER (
-                        WHERE a.answer_type = 'correction')::int
+                        WHERE a.is_correct = TRUE)::int
 FROM answers a
 JOIN tasks t ON t.id = a.task_id
 WHERE a.user_id = $1
     AND t.status = 'completed'
+    AND a.is_correct=TRUE
     AND t.completed_at::date = CURRENT_DATE`, userID).Scan(&record.Total, &record.Corrections)
 	return record, persistenceError(
 
@@ -58,11 +59,12 @@ func (q *Queries) GetDailyAnswerCounts(ctx context.Context, userID string) (serv
 	var record service.GetDailyAnswerCountsRecord
 	err := q.db.QueryRow(ctx, `SELECT COUNT(*)::int,
        COUNT(*) FILTER (
-                        WHERE a.answer_type = 'correction')::int
+                        WHERE a.is_correct = TRUE)::int
 FROM answers a
 JOIN tasks t ON t.id = a.task_id
 WHERE a.user_id = $1
     AND t.status = 'completed'
+    AND a.is_correct=TRUE
     AND t.completed_at::date = CURRENT_DATE`, userID).Scan(&record.Total, &record.Corrections)
 	return record, persistenceError(err)
 }

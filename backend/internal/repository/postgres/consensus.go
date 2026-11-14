@@ -32,17 +32,7 @@ WHERE fragment_id = $1
 }
 
 func (q *Queries) ListLatestVotes(ctx context.Context, fragmentID string, pair string) ([]service.ListLatestVotesRecord, error) {
-	rows, err := q.db.Query(ctx, `SELECT candidate_id
-FROM
-    (SELECT DISTINCT ON (a.user_id) a.user_id,
-                        a.candidate_id
-     FROM answers a
-     JOIN tasks t ON t.id = a.task_id
-     WHERE t.fragment_id = $1
-         AND t.lang_pair = $2
-     ORDER BY a.user_id,
-              a.created_at DESC,
-              a.id DESC) latest`, fragmentID, pair)
+	rows, err := q.db.Query(ctx, `SELECT candidate_id FROM translation_votes WHERE fragment_id=$1 AND lang_pair=$2`, fragmentID, pair)
 	if err != nil {
 		return nil, persistenceError(err)
 	}

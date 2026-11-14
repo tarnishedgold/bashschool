@@ -11,6 +11,7 @@ type ExportConfirmedTranslationsRecord struct {
 }
 
 type ListConfirmedTranslationsRecord struct {
+	Synonyms     []string
 	ID           string
 	FragmentID   string
 	Text         string

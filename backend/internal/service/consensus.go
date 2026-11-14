@@ -56,9 +56,6 @@ func (s *Service) reconcileTranslation(ctx context.Context, tx Transaction, frag
 			winner = group
 		}
 	}
-	if winner == nil || len(votes) < domain.MinimumVoters {
-		return nil
-	}
 	// Expert decisions are retained until a moderator deliberately revises them.
 	var expert bool
 	{
@@ -81,14 +78,24 @@ func (s *Service) reconcileTranslation(ctx context.Context, tx Transaction, frag
 				return err
 			}
 		}
+		selectedRoot := ""
+		for _, candidate := range candidates {
+			if domain.NormalizeTranslation(candidate.Text) == domain.NormalizeTranslation(selected) {
+				selectedRoot = roots[candidate.ID]
+				break
+			}
+		}
 		count := 0
 		for _, group := range groups {
-			if domain.NormalizeTranslation(group.Text) == domain.NormalizeTranslation(selected) {
+			if group.ID == selectedRoot || domain.NormalizeTranslation(group.Text) == domain.NormalizeTranslation(selected) {
 				count += group.Votes
 			}
 		}
 		_, err = tx.UpdateConfirmationCount(ctx, fragmentID, pair, count)
 		return err
+	}
+	if winner == nil || len(votes) < domain.MinimumVoters {
+		return nil
 	}
 	status := "expert_review"
 	if winner.Votes*100 >= len(votes)*domain.ConsensusPercent && (winner.Correct == nil || *winner.Correct) {

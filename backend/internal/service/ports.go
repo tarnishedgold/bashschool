@@ -11,6 +11,7 @@ var ErrConflict = errors.New("record already exists")
 type Command interface{ RowsAffected() int64 }
 type Queries interface {
 	ConsensusRepository
+	CommunityRepository
 	LearningRepository
 	TelegramRepository
 	AudioRepository

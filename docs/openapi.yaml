@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ТелемКүпер — Башкирская языковая школа
-  version: 1.1.0
+  version: 1.2.0
   description: REST API хакатонной платформы для парных переводов и геймификации. Голоса синонимов объединяет
     модератор; типографика нормализуется автоматически. Экспорт содержит только confirmed. День и периоды
     рейтингов — UTC.
@@ -20,6 +20,154 @@ tags:
 - name: Moderation
 - name: AI Literature
 paths:
+  /admin/audio/transcribe:
+    post:
+      tags: [AI Literature]
+      summary: Расшифровать аудио в WebVTT через Gemini; только admin
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio, rightsConfirmed, aiConsent]
+              properties:
+                audio: {type: string, format: binary, description: MP3/WAV/OGG до 20 МБ}
+                sourceLang: {type: string, default: ba}
+                rightsConfirmed: {type: string, enum: ['true']}
+                aiConsent: {type: string, enum: ['true']}
+      responses:
+        '200':
+          description: Расшифровка для проверки; данные ещё не опубликованы
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transcript: {type: string, description: WebVTT с таймкодами}
+                  segments: {type: integer}
+        '403': {description: Требуется роль администратора}
+        '422': {description: Неверное аудио или отсутствует подтверждение обработки}
+        '503': {description: Ошибка распознавания, таймкодирования или доступа к Gemini}
+  /vocabulary/{fragmentId}/practice:
+    get:
+      tags: [Learning]
+      summary: Получить личную карточку повторения с двумя вариантами
+      parameters:
+      - {name: fragmentId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: langPair, in: query, schema: {type: string, default: ba-ru}}
+      responses:
+        '200':
+          description: Сессия без раскрытия правильного варианта
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId: {type: string, format: uuid}
+                  fragmentId: {type: string, format: uuid}
+                  sourceText: {type: string}
+                  options:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    items: {type: string}
+        '404': {description: Личная запись или варианты не найдены}
+  /admin/teachers/{id}/school:
+    put:
+      tags: [Education]
+      summary: Назначить школу преподавателю; только администратор
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [schoolId]
+              properties:
+                schoolId: {type: string, format: uuid}
+      responses:
+        '200': {description: Школа назначена преподавателю}
+        '403': {description: Назначать школу может только администратор}
+        '422': {description: Преподаватель или школа не найдены}
+  /community/translations:
+    get:
+      tags: [Translation]
+      summary: Опубликованные спорные переводы без голоса текущего пользователя
+      parameters:
+      - {name: langPair, in: query, schema: {type: string, default: ba-ru}}
+      responses:
+        '200':
+          description: Фрагменты с id, text и массивом candidates (id, translation, votes)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object}
+  /community/fragments/{fragmentId}/votes:
+    post:
+      tags: [Translation]
+      summary: Выбрать или предложить перевод; один голос на пользователя, фрагмент и пару
+      parameters:
+      - {name: fragmentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [languagePair, translation]
+              properties:
+                languagePair: {type: string}
+                translation: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200': {description: Голос сохранён; согласование пересчитано; возвращаются questBonusXp и unlockedQuests}
+        '409': {description: Перевод уже утверждён или фрагмент недоступен}
+  /vocabulary:
+    get:
+      tags: [Learning]
+      summary: Личный словарь пройденных слов и фраз с эталонным переводом
+      parameters:
+      - {name: langPair, in: query, schema: {type: string, default: ba-ru}}
+      responses:
+        '200':
+          description: Записи с id (fragmentId), sourceText, translation, languagePair, reviews
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object}
+  /vocabulary/{fragmentId}/review:
+    post:
+      tags: [Learning]
+      summary: Проверить повторение собственной словарной записи
+      parameters:
+      - {name: fragmentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId, languagePair, translation]
+              properties:
+                sessionId: {type: string, format: uuid}
+                languagePair: {type: string}
+                translation: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200':
+          description: Результат повторения
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  xpEarned: {type: integer, enum: [0, 10]}
+                  correct: {type: boolean}
+                  correctTranslation: {type: string}
+        '404': {description: Личная запись не найдена}
   /admin/literature/import:
     post:
       tags:
@@ -77,6 +225,7 @@ paths:
       - AI Literature
       summary: Список неопубликованных фрагментов; только admin
       parameters:
+      - {name: q, in: query, schema: {type: string}, description: Поиск по тексту, предложениям перевода и источнику}
       - name: langPair
         in: query
         schema:
@@ -91,7 +240,7 @@ paths:
     post:
       tags:
       - AI Literature
-      summary: Предложить верный и намеренно ошибочный перевод через внешний ИИ
+      summary: Предложить два потенциальных перевода через внешний ИИ
       parameters:
       - name: id
         in: path
@@ -164,7 +313,7 @@ paths:
 
         награда за каждую цель начисляется автоматически и только один раз.
 
-        Прогресс считается по выполненным упражнениям независимо от языковой пары.
+        Цели category=exercises считают учебные ответы, category=translations — голоса и новые варианты. Языковые пары суммируются внутри каждой категории.
 
         '
       responses:
@@ -412,7 +561,7 @@ paths:
     get:
       tags:
       - Learning
-      summary: Закреплённое ежедневное задание
+      summary: Следующее учебное задание только с утверждённым переводом
       parameters:
       - name: langPair
         in: query
@@ -440,7 +589,7 @@ paths:
     post:
       tags:
       - Learning
-      summary: Подтвердить или исправить перевод
+      summary: Проверить учебный ответ по эталону; не влияет на голоса сообщества
       parameters:
       - name: id
         in: path
@@ -610,6 +759,8 @@ paths:
       tags:
       - Translation
       summary: Подтверждённые переводы
+      parameters:
+      - {name: q, in: query, schema: {type: string}, description: Поиск по исходному тексту, переводу и утверждённым синонимам}
       responses:
         '200':
           description: Список переводов
@@ -686,7 +837,7 @@ paths:
     post:
       tags:
       - Education
-      summary: Создать класс (teacher/admin)
+      summary: Создать класс; преподавателю школа берётся из назначения администратора
       requestBody:
         required: true
         content:
@@ -694,12 +845,12 @@ paths:
             schema:
               type: object
               required:
-              - schoolId
               - name
               properties:
                 schoolId:
                   type: string
                   format: uuid
+                  description: Для администратора обязательно; преподаватель не может передать другую школу
                 name:
                   type: string
       responses:
@@ -801,7 +952,7 @@ paths:
         type: string
         format: uuid
     put:
-      summary: Сохранить проверенные ручные варианты; admin
+      summary: Сохранить два потенциальных перевода; admin
       tags:
       - AI Literature
       responses:
@@ -819,15 +970,15 @@ paths:
               type: object
               required:
               - languagePair
-              - correct
-              - incorrect
+              - first
+              - second
               properties:
                 languagePair:
                   type: string
-                correct:
+                first:
                   type: string
                   maxLength: 2000
-                incorrect:
+                second:
                   type: string
                   maxLength: 2000
   /fragments/{id}/equivalences:
@@ -1139,6 +1290,12 @@ components:
     Task:
       type: object
       properties:
+        options:
+          type: array
+          minItems: 2
+          maxItems: 2
+          description: Один верный и один неверный текст в сохранённом порядке; без флага правильности
+          items: {type: string}
         taskId:
           type: string
           format: uuid
@@ -1174,6 +1331,7 @@ components:
           enum:
           - confirmation
           - correction
+          - choice
         translation:
           type: string
         idempotencyKey:
@@ -1182,6 +1340,10 @@ components:
     SubmitAnswerResponse:
       type: object
       properties:
+        correct:
+          type: boolean
+        correctTranslation:
+          type: string
         status:
           type: string
           enum:
@@ -1214,12 +1376,18 @@ components:
       - completed
       - rewarded
       properties:
+        category:
+          type: string
+          enum: [exercises, translations]
         code:
           type: string
           enum:
           - three_translations
           - five_translations
           - one_correction
+          - three_exercises
+          - five_exercises
+          - one_correct_exercise
         title:
           type: string
         description:

@@ -14,9 +14,25 @@ type questDefinition struct {
 }
 
 var dailyQuestDefinitions = []questDefinition{
-	{"three_translations", "Первые 3 перевода", "Подтвердите или исправьте 3 предложенных перевода", 3, 50},
-	{"five_translations", "Мастер переводов", "Выполните 5 переводов за сегодня", 5, 100},
-	{"one_correction", "Внимательный переводчик", "Предложите собственное исправление перевода", 1, 25},
+	{"three_translations", "Вклад в переводы", "Проголосуйте за перевод 3 фрагментов", 3, 50},
+	{"five_translations", "Мастер переводов", "Проголосуйте за перевод 5 фрагментов", 5, 100},
+	{"one_correction", "Внимательный переводчик", "Предложите новый вариант перевода", 1, 25},
+	{"three_exercises", "Первые 3 задания", "Правильно выполните 3 учебных задания", 3, 50},
+	{"five_exercises", "Практика языка", "Правильно выполните 5 учебных заданий", 5, 100},
+	{"one_correct_exercise", "Верный ответ", "Правильно ответьте на учебное задание", 1, 25},
+}
+
+func questCount(code string, total, correct, votes, corrections int) int {
+	switch code {
+	case "three_translations", "five_translations":
+		return votes
+	case "one_correction":
+		return corrections
+	case "one_correct_exercise":
+		return correct
+	default:
+		return total
+	}
 }
 
 // beginDailyQuests ensures that each user receives the same challenge list throughout a day.
@@ -40,13 +56,18 @@ func (s *Service) awardDailyQuestBonuses(ctx context.Context, tx Transaction, us
 		return 0, nil, err
 	}
 
+	votes, err := tx.CommunityCount(ctx, userID, false)
+	if err != nil {
+		return 0, nil, err
+	}
+	proposed, err := tx.CommunityCount(ctx, userID, true)
+	if err != nil {
+		return 0, nil, err
+	}
 	var bonus int
 	unlocked := []string{}
 	for _, quest := range dailyQuestDefinitions {
-		count := total
-		if quest.Code == "one_correction" {
-			count = corrections
-		}
+		count := questCount(quest.Code, total, corrections, votes, proposed)
 		if count < quest.Goal {
 			continue
 		}
@@ -98,6 +119,14 @@ func (s *Service) DailyQuests(ctx context.Context, p domain.Parameters) (domain.
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось подсчитать прогресс")
 	}
 
+	votes, err := tx.CommunityCount(ctx, userID, false)
+	if err != nil {
+		return domain.Result{}, err
+	}
+	proposed, err := tx.CommunityCount(ctx, userID, true)
+	if err != nil {
+		return domain.Result{}, err
+	}
 	rows1, err := tx.ListDailyQuestClaims(ctx, userID)
 	if err != nil {
 		return domain.Result{}, domain.Failure(domain.Internal, "DB_ERROR", "Не удалось загрузить цели")
@@ -119,19 +148,23 @@ func (s *Service) DailyQuests(ctx context.Context, p domain.Parameters) (domain.
 
 	items := []domain.Object{}
 	for _, definition := range dailyQuestDefinitions {
-		count := total
-		if definition.Code == "one_correction" {
-			count = corrections
-		}
+		count := questCount(definition.Code, total, corrections, votes, proposed)
 		if count > definition.Goal {
 			count = definition.Goal
 		}
 		items = append(items, domain.Object{
-			"code": definition.Code, "title": definition.Title,
+			"category": questCategory(definition.Code), "code": definition.Code, "title": definition.Title,
 			"description": definition.Description, "goal": definition.Goal,
 			"progress": count, "rewardXp": definition.RewardXP,
 			"completed": count >= definition.Goal, "rewarded": claimed[definition.Code] != nil,
 		})
 	}
 	return domain.OK(domain.Object{"date": time.Now().UTC().Format("2006-01-02"), "quests": items}), nil
+}
+
+func questCategory(code string) string {
+	if code == "three_translations" || code == "five_translations" || code == "one_correction" {
+		return "translations"
+	}
+	return "exercises"
 }

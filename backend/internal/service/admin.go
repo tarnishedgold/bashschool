@@ -34,3 +34,18 @@ func (s *Service) SetRole(ctx context.Context, p domain.Parameters, in SetRoleIn
 	}
 	return domain.OK(domain.Object{"id": p.ID, "role": in.Role}), nil
 }
+
+type AssignTeacherSchoolInput struct {
+	SchoolID string `json:"schoolId" binding:"required,uuid"`
+}
+
+func (s *Service) AssignTeacherSchool(ctx context.Context, p domain.Parameters, in AssignTeacherSchoolInput) (domain.Result, error) {
+	if p.Actor.Role != "admin" {
+		return domain.Result{}, domain.Failure(domain.Forbidden, "FORBIDDEN", "Назначать школу преподавателю может только администратор")
+	}
+	tag, err := s.store.AssignTeacherSchool(ctx, p.ID, in.SchoolID)
+	if err != nil || tag.RowsAffected() != 1 {
+		return domain.Result{}, domain.Failure(domain.Invalid, "INVALID_TEACHER_SCHOOL", "Преподаватель или школа не найдены")
+	}
+	return domain.OK(domain.Object{"userId": p.ID, "schoolId": in.SchoolID}), nil
+}
